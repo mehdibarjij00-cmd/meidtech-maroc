@@ -1,0 +1,123 @@
+// schema.prisma
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+enum Role {
+  ADMIN
+  TECHNICIAN
+}
+
+enum MissionStatus {
+  SUCCESS
+  PARTIAL
+  FAILED
+}
+
+enum ExpenseCategory {
+  ACCOMMODATION // Hébergement
+  MEAL          // Repas
+  TRANSPORT     // Transport / Carburant / Billet
+  TOLL          // Péage
+  OTHER         // Autre
+}
+
+model User {
+  id           String     @id @default(uuid())
+  nom          String
+  email        String     @unique
+  passwordHash String
+  role         Role       @default(TECHNICIAN)
+  telephone    String?
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+
+  // Relations
+  missions     Mission[]  @relation("TechnicianMissions")
+  expenses     Expense[]
+
+  @@map("users")
+}
+
+model Hospital {
+  id        String    @id @default(uuid())
+  nom       String
+  ville     String
+  adresse   String
+  codePostal String?
+  telephone String?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  // Relations
+  missions  Mission[]
+
+  @@map("hospitals")
+}
+
+model Mission {
+  id                  String       @id @default(uuid())
+  technicienId        String       @map("technicien_id")
+  hospitalId          String       @map("hospital_id")
+  dateIntervention    DateTime     @map("date_intervention") @db.Date
+  descriptionInitiale String       @map("description_initiale")
+  statutGeneral       String       @default("PLANNED") // PLANNED, IN_PROGRESS, COMPLETED, CANCELLED
+  createdAt           DateTime     @default(now())
+  updatedAt           DateTime     @updatedAt
+
+  // Relations
+  technicien          User         @relation("TechnicianMissions", fields: [technicienId], references: [id], onDelete: Cascade)
+  hospital            Hospital     @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
+  rapport             Report?
+  expenses            Expense[]
+
+  @@index([technicienId, dateIntervention])
+  @@index([hospitalId])
+  @@map("missions")
+}
+
+model Report {
+  id               String        @id @default(uuid())
+  missionId        String        @unique @map("mission_id")
+  passageEffectue  Boolean       @default(false) @map("passage_effectue")
+  missionRealisee  MissionStatus @map("mission_realisee")
+  description      String
+  materielManquant String?       @map("materiel_manquant")
+  heureDebut       DateTime?     @map("heure_debut")
+  heureFin         DateTime?     @map("heure_fin")
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  // Relations
+  mission          Mission       @relation(fields: [missionId], references: [id], onDelete: Cascade)
+
+  @@map("reports")
+}
+
+model Expense {
+  id             String          @id @default(uuid())
+  technicienId   String          @map("technicien_id")
+  missionId      String?         @map("mission_id")
+  ville          String
+  montant        Decimal         @db.Decimal(10, 2)
+  categorieFrais ExpenseCategory @map("categorie_frais")
+  description    String?
+  justificatifUrl String?        @map("justificatif_url")
+  dateDepense    DateTime        @default(now()) @map("date_depense") @db.Date
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+
+  // Relations
+  technicien     User            @relation(fields: [technicienId], references: [id], onDelete: Cascade)
+  mission        Mission?        @relation(fields: [missionId], references: [id], onDelete: SetNull)
+
+  @@index([technicienId])
+  @@index([missionId])
+  @@map("expenses")
+}
+

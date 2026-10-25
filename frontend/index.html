@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, viewport-fit=cover" />
+    <title>MediTech Dispatch - Gestion Hospitalière Maroc</title>
+
+    <!-- PWA Manifest (REQUIS pour installation) -->
+    <link rel="manifest" href="/manifest.json" />
+
+    <!-- Icône principale et Apple Touch Icon -->
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="apple-touch-icon" href="/icon.svg" />
+
+    <!-- Couleur de thème (barre de statut Android) -->
+    <meta name="theme-color" content="#0f172a" />
+
+    <!-- Apple PWA (iOS Safari) -->
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="MediTech" />
+
+    <!-- Android / Chrome -->
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="application-name" content="MediTech" />
+
+    <!-- Description pour SEO et PWA -->
+    <meta name="description" content="Application de gestion des interventions hospitalières et dispatching des techniciens au Maroc." />
+
+    <!-- TailwindCSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+  </head>
+  <body class="bg-slate-100 antialiased">
+    <div id="root"></div>
+    <script type="module" src="/src/main.jsx"></script>
+  </body>
+</html>

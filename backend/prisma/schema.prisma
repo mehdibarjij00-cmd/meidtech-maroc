@@ -1,0 +1,103 @@
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+enum Role {
+  ADMIN
+  TECHNICIEN
+}
+
+enum StatutMission {
+  NON_COMMENCEE
+  REUSSIE
+  PARTIELLE
+  ECHOUEE
+}
+
+enum CategorieFrais {
+  HEBERGEMENT
+  REPAS
+  TRANSPORT
+  PEAGE
+  AUTRE
+}
+
+model User {
+  id        String    @id @default(uuid())
+  nom       String
+  email     String    @unique
+  password  String
+  role      Role      @default(TECHNICIEN)
+  telephone String?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  missions  Mission[]
+  frais     Expense[]
+
+  @@map("users")
+}
+
+model Hospital {
+  id        String    @id @default(uuid())
+  nom       String
+  ville     String
+  adresse   String
+  service   String?
+  telephone String?
+  missions  Mission[]
+
+  @@map("hospitals")
+}
+
+model Mission {
+  id                   String        @id @default(uuid())
+  technicienId         String
+  technicien           User          @relation(fields: [technicienId], references: [id], onDelete: Cascade)
+  hospitalId           String
+  hospital             Hospital      @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
+  dateIntervention     DateTime      @db.Date
+  descriptionInitiale  String        @db.Text
+  createdAt            DateTime      @default(now())
+  updatedAt            DateTime      @updatedAt
+
+  rapport              Rapport?
+  frais                Expense[]
+
+  @@index([dateIntervention])
+  @@index([technicienId])
+  @@map("missions")
+}
+
+model Rapport {
+  id               String        @id @default(uuid())
+  missionId        String        @unique
+  mission          Mission       @relation(fields: [missionId], references: [id], onDelete: Cascade)
+  passageEffectue  Boolean       @default(false)
+  missionRealisee  StatutMission @default(NON_COMMENCEE)
+  description      String?       @db.Text
+  materielManquant String?       @db.Text
+  dateSoumission   DateTime      @default(now())
+
+  @@map("rapports")
+}
+
+model Expense {
+  id             String         @id @default(uuid())
+  technicienId   String
+  technicien     User           @relation(fields: [technicienId], references: [id], onDelete: Cascade)
+  missionId      String?
+  mission        Mission?       @relation(fields: [missionId], references: [id], onDelete: SetNull)
+  ville          String
+  montant        Decimal        @db.Decimal(10, 2)
+  categorieFrais CategorieFrais
+  description    String?
+  dateDepense    DateTime       @default(now())
+
+  @@map("expenses")
+}
