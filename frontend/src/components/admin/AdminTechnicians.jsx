@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { UserPlus, Key, Trash2, Phone, Mail, User, CheckCircle2, ShieldCheck } from 'lucide-react';
+import { apiCall } from '../../config/api';
 
 export default function AdminTechnicians({ techniciens, onUpdateTechniciens }) {
   const [showAddModal, setShowAddModal] = useState(false);
@@ -14,59 +15,64 @@ export default function AdminTechnicians({ techniciens, onUpdateTechniciens }) {
     telephone: ''
   });
 
-  // Création d'un technicien
-  const handleCreate = (e) => {
+  // Création d'un technicien via l'API
+  const handleCreate = async (e) => {
     e.preventDefault();
     if (!formData.nom || !formData.email || !formData.password) return;
 
-    const newTech = {
-      id: Date.now(),
-      nom: formData.nom.trim(),
-      email: formData.email.trim().toLowerCase(),
-      password: formData.password,
-      telephone: formData.telephone || 'Non renseigné',
-      role: 'technicien'
-    };
+    try {
+      const response = await apiCall('/admin/techniciens', 'POST', {
+        nom: formData.nom.trim(),
+        email: formData.email.trim().toLowerCase(),
+        password: formData.password,
+        telephone: formData.telephone || 'Non renseigné'
+      });
 
-    const updated = [...techniciens, newTech];
-    onUpdateTechniciens(updated);
+      const newTech = response.user;
+      const updated = [...techniciens, newTech];
+      onUpdateTechniciens(updated);
 
-    // Persistance pour la connexion immédiate dans le Login
-    const savedCustom = JSON.parse(localStorage.getItem('meditech_custom_users') || '[]');
-    localStorage.setItem('meditech_custom_users', JSON.stringify([...savedCustom, newTech]));
+      setNotification(`Compte technicien créé avec succès pour ${newTech.nom}.`);
+      setTimeout(() => setNotification(null), 4000);
 
-    setNotification(`Compte technicien créé avec succès pour ${newTech.nom}. Il peut maintenant se connecter avec ${newTech.email}.`);
-    setTimeout(() => setNotification(null), 4000);
-
-    setFormData({ nom: '', email: '', password: '', telephone: '' });
-    setShowAddModal(false);
+      setFormData({ nom: '', email: '', password: '', telephone: '' });
+      setShowAddModal(false);
+    } catch (error) {
+      alert(`Erreur : ${error.message}`);
+    }
   };
 
   // Suppression
-  const handleDelete = (id) => {
+  const handleDelete = async (id) => {
     if (!window.confirm('Voulez-vous vraiment supprimer ce compte technicien ?')) return;
-    const updated = techniciens.filter(t => t.id !== id);
-    onUpdateTechniciens(updated);
-
-    const savedCustom = JSON.parse(localStorage.getItem('meditech_custom_users') || '[]');
-    localStorage.setItem('meditech_custom_users', JSON.stringify(savedCustom.filter(u => u.id !== id)));
+    try {
+      await apiCall(`/admin/techniciens/${id}`, 'DELETE');
+      const updated = techniciens.filter(t => t.id !== id);
+      onUpdateTechniciens(updated);
+    } catch (error) {
+      alert(`Erreur : ${error.message}`);
+    }
   };
 
   // Modification mot de passe
-  const handleSavePassword = (e) => {
+  const handleSavePassword = async (e) => {
     e.preventDefault();
     if (!newPassword.trim()) return;
 
-    const updated = techniciens.map(t => t.id === editingPasswordTech.id ? { ...t, password: newPassword } : t);
-    onUpdateTechniciens(updated);
+    try {
+      await apiCall(`/admin/techniciens/${editingPasswordTech.id}`, 'PUT', {
+        nom: editingPasswordTech.nom,
+        telephone: editingPasswordTech.telephone,
+        password: newPassword
+      });
 
-    const savedCustom = JSON.parse(localStorage.getItem('meditech_custom_users') || '[]');
-    localStorage.setItem('meditech_custom_users', JSON.stringify(savedCustom.map(u => u.id === editingPasswordTech.id ? { ...u, password: newPassword } : u)));
-
-    setNotification(`Mot de passe modifié avec succès pour ${editingPasswordTech.nom}.`);
-    setTimeout(() => setNotification(null), 3000);
-    setEditingPasswordTech(null);
-    setNewPassword('');
+      setNotification(`Mot de passe modifié avec succès pour ${editingPasswordTech.nom}.`);
+      setTimeout(() => setNotification(null), 3000);
+      setEditingPasswordTech(null);
+      setNewPassword('');
+    } catch (error) {
+      alert(`Erreur : ${error.message}`);
+    }
   };
 
   return (
