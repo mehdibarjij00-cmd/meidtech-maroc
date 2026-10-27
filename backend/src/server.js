@@ -13,37 +13,44 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const PORT = process.env.PORT || 5000;
 
-// ─── CORS : Autoriser le frontend Vercel + APK Android + localhost ─────────
+// ─── CORS : Configuration très permissive pour Production Web & APK ──────────
 const allowedOrigins = [
   'http://localhost:5173',
   'http://localhost:5174',
   'http://localhost:3000',
-  // Domaine Vercel (sera ajouté après déploiement)
-  process.env.FRONTEND_URL,
-  // APK Capacitor
+  'https://meditech-dispatch-maroc.vercel.app',
   'capacitor://localhost',
   'http://localhost',
-  'ionic://localhost',
-].filter(Boolean); // Enlève les undefined
+  'ionic://localhost'
+];
 
 app.use(cors({
-  origin: (origin, callback) => {
-    // Autoriser les requêtes sans origin (Postman, APK Android natif)
+  origin: function (origin, callback) {
+    // Si l'origine n'est pas fournie (cas des requêtes mobiles natives APK ou Postman) => on accepte
     if (!origin) return callback(null, true);
-    // Autoriser tous les domaines *.vercel.app et origines connues
-    if (
-      allowedOrigins.includes(origin) ||
-      origin.endsWith('.vercel.app') ||
-      origin.endsWith('.ngrok-free.app')
-    ) {
+
+    // Si l'origine est dans notre liste d'autorisés => on accepte
+    if (allowedOrigins.indexOf(origin) !== -1) {
       return callback(null, true);
     }
-    return callback(null, true); // En prod, tout autoriser (modifier si besoin)
+
+    // Si l'origine se termine par vercel.app (tous les sous-domaines vercel) => on accepte
+    if (origin.endsWith('.vercel.app')) {
+      return callback(null, true);
+    }
+
+    // Par défaut, pour éviter les blocages intempestifs sur d'autres navigateurs
+    return callback(null, true);
   },
   credentials: true,
-  methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization']
+  methods: 'GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS',
+  allowedHeaders: 'Content-Type, Authorization, X-Requested-With, Accept',
+  preflightContinue: false,
+  optionsSuccessStatus: 204
 }));
+
+// Configuration pour éviter que les requêtes CORS "preflight" (OPTIONS) ne soient rejetées
+app.options('*', cors());
 
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
