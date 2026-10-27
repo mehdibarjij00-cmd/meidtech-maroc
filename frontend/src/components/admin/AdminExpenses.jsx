@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { 
+import React, { useState, useEffect } from 'react';
+import {
   Receipt, 
   Eye, 
   Download, 
@@ -15,6 +15,7 @@ import {
   Car
 } from 'lucide-react';
 import DocumentPreviewModal from '../common/DocumentPreviewModal';
+import { apiCall, API_BASE_URL } from '../../config/api';
 
 export default function AdminExpenses({ techniciens }) {
   const [searchTerm, setSearchTerm] = useState('');
@@ -30,76 +31,40 @@ export default function AdminExpenses({ techniciens }) {
   });
 
   // Frais des techniciens en Dirham marocain (MAD)
-  const [expenses, setExpenses] = useState([
-    {
-      id: 1,
-      techNom: 'Lucas Dupont',
-      hospitalNom: 'CHU Ibn Sina - Rabat',
-      date: 'Lundi 26 Octobre 2026',
-      type: 'repas',
-      montant: 185.00, // en MAD
-      ville: 'Rabat',
-      description: 'Déjeuner restaurant de garde',
-      fichier_justificatif: 'ticket_dejeuner_rabat_2610.jpg',
-      fichier_url: '#'
-    },
-    {
-      id: 2,
-      techNom: 'Lucas Dupont',
-      hospitalNom: 'Hôpital Cheikh Khalifa - Casablanca',
-      date: 'Mardi 27 Octobre 2026',
-      type: 'peage',
-      montant: 95.00, // en MAD
-      ville: 'Autoroute Rabat-Casa',
-      description: 'Péage autoroute Bouznika Aller/Retour',
-      fichier_justificatif: 'recu_peage_adm_casa.pdf',
-      fichier_url: '#'
-    },
-    {
-      id: 3,
-      techNom: 'Lucas Dupont',
-      hospitalNom: 'Clinique du Parc - Casablanca',
-      date: 'Mercredi 28 Octobre 2026',
-      type: 'hebergement',
-      montant: 650.00, // en MAD
-      ville: 'Casablanca',
-      description: 'Hôtel Ibis Casa Voyageurs (1 nuit)',
-      fichier_justificatif: 'facture_hotel_ibis_casa.pdf',
-      fichier_url: '#'
-    },
-    {
-      id: 4,
-      techNom: 'Alexandre Mercier',
-      hospitalNom: 'CHU Mohammed VI - Marrakech',
-      date: 'Vendredi 30 Octobre 2026',
-      type: 'transport',
-      montant: 320.00, // en MAD
-      ville: 'Marrakech',
-      description: 'Plein carburant véhicule d intervention',
-      fichier_justificatif: 'ticket_station_afriquia.jpg',
-      fichier_url: '#'
+  const [expenses, setExpenses] = useState([]);
+
+  useEffect(() => {
+    fetchFrais();
+  }, []);
+
+  const fetchFrais = async () => {
+    try {
+      const data = await apiCall('/admin/frais');
+      setExpenses(data);
+    } catch (err) {
+      console.error(err);
     }
-  ]);
+  };
 
   // Filtrage
   const filtered = expenses.filter(e => {
-    const matchTech = filterTech === 'ALL' || e.techNom === filterTech;
+    const matchTech = filterTech === 'ALL' || e.tech_nom === filterTech;
     const matchType = filterType === 'ALL' || e.type === filterType;
-    const matchSearch = e.hospitalNom.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                        e.techNom.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                        e.description.toLowerCase().includes(searchTerm.toLowerCase());
+    const hospitalName = e.hospital_nom || '';
+    const matchSearch = hospitalName.toLowerCase().includes(searchTerm.toLowerCase()) ||
+                        e.tech_nom.toLowerCase().includes(searchTerm.toLowerCase());
     return matchTech && matchType && matchSearch;
   });
 
-  const totalMAD = filtered.reduce((sum, item) => sum + item.montant, 0);
+  const totalMAD = filtered.reduce((sum, item) => sum + parseFloat(item.montant || 0), 0);
 
   // Déclencher la visualisation sans téléchargement
   const handleOpenPreview = (expense) => {
     setPreviewDoc({
       isOpen: true,
-      title: `Justificatif : ${expense.type.toUpperCase()} • ${expense.techNom}`,
-      fileName: expense.fichier_justificatif,
-      url: expense.fichier_url
+      title: `Justificatif : ${expense.type.toUpperCase()} • ${expense.tech_nom}`,
+      fileName: expense.fichier_justificatif.split('/').pop(),
+      url: `${API_BASE_URL}${expense.fichier_justificatif}`
     });
   };
 
@@ -196,16 +161,15 @@ export default function AdminExpenses({ techniciens }) {
               {filtered.map((item) => (
                 <tr key={item.id} className="hover:bg-slate-50 transition">
                   <td className="py-4 px-4 font-extrabold text-slate-700 whitespace-nowrap">
-                    {item.date}
+                    {new Date(item.created_at).toLocaleDateString()}
                   </td>
 
                   <td className="py-4 px-4 font-bold text-slate-900 whitespace-nowrap">
-                    {item.techNom}
+                    {item.tech_nom}
                   </td>
 
                   <td className="py-4 px-4">
-                    <div className="font-bold text-slate-800">{item.hospitalNom}</div>
-                    <div className="text-slate-400 text-[11px]">{item.ville}</div>
+                    <div className="font-bold text-slate-800">{item.hospital_nom || 'Hors mission'}</div>
                   </td>
 
                   <td className="py-4 px-4 whitespace-nowrap">
@@ -215,11 +179,11 @@ export default function AdminExpenses({ techniciens }) {
                   </td>
 
                   <td className="py-4 px-4 text-slate-600 max-w-xs">
-                    {item.description}
+                    Frais de {item.type}
                   </td>
 
                   <td className="py-4 px-4 font-black text-sm text-emerald-700 whitespace-nowrap">
-                    {item.montant.toFixed(2)} MAD
+                    {parseFloat(item.montant).toFixed(2)} MAD
                   </td>
 
                   {/* Boutons Visualiser & Télécharger */}
@@ -238,8 +202,9 @@ export default function AdminExpenses({ techniciens }) {
 
                         {/* 2. TÉLÉCHARGER */}
                         <a
-                          href={item.fichier_url}
-                          download={item.fichier_justificatif}
+                          href={`${API_BASE_URL}${item.fichier_justificatif}`}
+                          target="_blank"
+                          rel="noreferrer"
                           className="p-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 rounded-xl transition"
                           title="Télécharger le fichier"
                         >

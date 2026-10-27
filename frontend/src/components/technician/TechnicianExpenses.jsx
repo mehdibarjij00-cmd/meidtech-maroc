@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { 
+import React, { useState, useEffect } from 'react';
+import {
   Receipt, 
   UploadCloud, 
   FileText, 
@@ -16,29 +16,29 @@ import {
   Eye
 } from 'lucide-react';
 import DocumentPreviewModal from '../common/DocumentPreviewModal';
+import { apiCall, apiUpload, API_BASE_URL } from '../../config/api';
 
 export default function TechnicianExpenses({ currentTech }) {
-  // Frais initiaux en MAD
-  const [expenses, setExpenses] = useState([
-    {
-      id: 1,
-      type: 'repas',
-      montant: 185.00,
-      mission_nom: 'CHU Ibn Sina - Rabat',
-      date: 'Lundi 26 Octobre 2026',
-      fichier_justificatif: 'ticket_restaurant_rabat.jpg',
-      fichier_url: '#'
-    },
-    {
-      id: 2,
-      type: 'peage',
-      montant: 95.00,
-      mission_nom: 'Hôpital Cheikh Khalifa - Casablanca',
-      date: 'Mardi 27 Octobre 2026',
-      fichier_justificatif: 'recu_autoroute_a1.pdf',
-      fichier_url: '#'
+  const [expenses, setExpenses] = useState([]);
+  const [missions, setMissions] = useState([]);
+
+  // Remplacé les frais et missions initiaux par un chargement depuis l'API
+  useEffect(() => {
+    fetchData();
+  }, []);
+
+  const fetchData = async () => {
+    try {
+      const [fraisData, missionsData] = await Promise.all([
+        apiCall('/technicien/frais'),
+        apiCall('/technicien/planning-semaine')
+      ]);
+      setExpenses(fraisData);
+      setMissions(missionsData);
+    } catch (err) {
+      console.error(err);
     }
-  ]);
+  };
 
   const [type, setType] = useState('repas');
   const [montant, setMontant] = useState('');
@@ -60,7 +60,7 @@ export default function TechnicianExpenses({ currentTech }) {
     if (file) setSelectedFile(file);
   };
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     if (!montant || parseFloat(montant) <= 0) {
       alert('Veuillez renseigner un montant de dépense valide.');
@@ -69,27 +69,30 @@ export default function TechnicianExpenses({ currentTech }) {
 
     setIsUploading(true);
 
-    setTimeout(() => {
-      const newExpenseItem = {
-        id: Date.now(),
-        type,
-        montant: parseFloat(montant),
-        mission_nom: missionId === '1' ? 'CHRU Morvan - Brest' : 'Hôpital Saint-Louis - Paris',
-        date: new Date().toISOString().split('T')[0],
-        fichier_justificatif: selectedFile ? selectedFile.name : null,
-        fichier_url: selectedFile ? URL.createObjectURL(selectedFile) : null
-      };
+    try {
+      const formData = new FormData();
+      formData.append('type', type);
+      formData.append('montant', montant);
+      if (missionId) formData.append('mission_id', missionId);
+      if (selectedFile) formData.append('justificatif', selectedFile);
 
-      setExpenses([newExpenseItem, ...expenses]);
+      await apiUpload('/technicien/frais', formData);
+
+      // Recharger les frais depuis la BDD
+      await fetchData();
+
       setIsUploading(false);
       setMontant('');
       setSelectedFile(null);
       setSuccessMsg('Frais de déplacement et justificatif enregistrés !');
       setTimeout(() => setSuccessMsg(null), 3000);
-    }, 500);
+    } catch (error) {
+      alert(`Erreur : ${error.message}`);
+      setIsUploading(false);
+    }
   };
 
-  const totalFrais = expenses.reduce((s, e) => s + e.montant, 0);
+  const totalFrais = expenses.reduce((s, e) => s + parseFloat(e.montant || 0), 0);
 
   return (
     <div className="min-h-screen bg-slate-100 p-3 sm:p-6 pb-24 font-sans text-slate-900">
@@ -184,9 +187,10 @@ export default function TechnicianExpenses({ currentTech }) {
                     onChange={(e) => setMissionId(e.target.value)}
                     className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium"
                   >
-                    <option value="1">CHU Ibn Sina - Rabat</option>
-                    <option value="2">Hôpital Cheikh Khalifa - Casablanca</option>
-                    <option value="">(Hors mission)</option>
+                    <option value="">(Hors mission / Indépendant)</option>
+                    {missions.map(m => (
+                      <option key={m.id} value={m.id}>{m.hospital_nom}</option>
+                    ))}
                   </select>
                 </div>
               </div>
@@ -238,13 +242,13 @@ export default function TechnicianExpenses({ currentTech }) {
                       {item.type}
                     </div>
                     <div>
-                      <div className="font-extrabold text-sm text-slate-900">{item.montant.toFixed(2)} MAD</div>
-                      <div className="text-slate-400 text-xs">{item.mission_nom} • {item.date}</div>
+                      <div className="font-extrabold text-sm text-slate-900">{parseFloat(item.montant).toFixed(2)} MAD</div>
+                      <div className="text-slate-400 text-xs">{item.hospital_nom || 'Hors mission'} • {new Date(item.created_at).toLocaleDateString()}</div>
                       
                       {item.fichier_justificatif ? (
                         <div className="flex items-center gap-1 text-blue-600 font-bold text-[11px] mt-1">
                           <Paperclip className="w-3 h-3" />
-                          <span>{item.fichier_justificatif}</span>
+                          <span>{item.fichier_justificatif.split('/').pop()}</span>
                         </div>
                       ) : (
                         <span className="text-amber-600 text-[10px]">Sans pièce jointe</span>
@@ -260,8 +264,8 @@ export default function TechnicianExpenses({ currentTech }) {
                         onClick={() => setPreviewDoc({
                           isOpen: true,
                           title: `Reçu ${item.type.toUpperCase()} • ${item.montant} MAD`,
-                          fileName: item.fichier_justificatif,
-                          url: item.fichier_url
+                          fileName: item.fichier_justificatif.split('/').pop(),
+                          url: `${API_BASE_URL}${item.fichier_justificatif}`
                         })}
                         className="px-2.5 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 rounded-xl font-bold text-xs flex items-center gap-1 border border-blue-200 transition"
                         title="Visualiser le ticket"
@@ -272,8 +276,9 @@ export default function TechnicianExpenses({ currentTech }) {
 
                       {/* Bouton TÉLÉCHARGER */}
                       <a
-                        href={item.fichier_url}
-                        download={item.fichier_justificatif}
+                        href={`${API_BASE_URL}${item.fichier_justificatif}`}
+                        target="_blank"
+                        rel="noreferrer"
                         className="p-1.5 bg-slate-50 hover:bg-slate-100 text-slate-600 rounded-xl border border-slate-200 transition"
                         title="Télécharger"
                       >
