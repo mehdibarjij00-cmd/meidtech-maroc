@@ -33,6 +33,9 @@ export const authenticateJWT = (req, res, next) => {
   });
 };
 
+// Les comptes démo ne voient et ne modifient que les données de démo (et inversement)
+const isDemo = (req) => req.user?.demo === true;
+
 export const requireAdmin = (req, res, next) => {
   if (!req.user || req.user.role !== 'admin') {
     return res.status(403).json({ error: 'Action réservée au Super Administrateur.' });
@@ -73,7 +76,7 @@ apiRouter.post('/auth/login', async (req, res) => {
     }
 
     const token = jwt.sign(
-      { id: user.id, nom: user.nom, email: user.email, role: user.role },
+      { id: user.id, nom: user.nom, email: user.email, role: user.role, demo: user.demo === true },
       JWT_SECRET,
       { expiresIn: '7d' }
     );
@@ -86,12 +89,37 @@ apiRouter.post('/auth/login', async (req, res) => {
         nom: user.nom,
         email: user.email,
         role: user.role,
-        telephone: user.telephone
+        telephone: user.telephone,
+        demo: user.demo === true
       }
     });
   } catch (err) {
     console.error('Erreur login:', err);
     res.status(500).json({ error: 'Erreur serveur lors de la connexion.' });
+  }
+});
+
+/**
+ * Changer son propre mot de passe (admin ou technicien)
+ */
+apiRouter.put('/auth/mot-de-passe', authenticateJWT, async (req, res) => {
+  const { ancien, nouveau } = req.body;
+  if (isDemo(req)) {
+    return res.status(403).json({ error: 'Changement de mot de passe désactivé sur le compte démo.' });
+  }
+  if (!ancien || !nouveau || String(nouveau).length < 8) {
+    return res.status(400).json({ error: 'Le nouveau mot de passe doit contenir au moins 8 caractères.' });
+  }
+  try {
+    const [rows] = await pool.query('SELECT password FROM users WHERE id = ?', [req.user.id]);
+    if (rows.length === 0) return res.status(404).json({ error: 'Compte introuvable.' });
+    const stored = rows[0].password;
+    const valid = /^\$2[aby]\$/.test(stored) ? await bcrypt.compare(ancien, stored) : ancien === stored;
+    if (!valid) return res.status(400).json({ error: 'Mot de passe actuel incorrect.' });
+    await pool.query('UPDATE users SET password = ?, updated_at = now() WHERE id = ?', [await bcrypt.hash(nouveau, 10), req.user.id]);
+    res.json({ message: 'Mot de passe modifié.' });
+  } catch (err) {
+    res.status(500).json({ error: 'Erreur lors du changement de mot de passe.' });
   }
 });
 
@@ -121,8 +149,8 @@ apiRouter.post('/admin/techniciens', authenticateJWT, requireAdmin, async (req, 
 
     const hashedPassword = await bcrypt.hash(password, 10);
     const [result] = await pool.query(
-      'INSERT INTO users (nom, email, password, role, telephone) VALUES (?, ?, ?, ?, ?)',
-      [nom.trim(), cleanEmail, hashedPassword, 'technicien', telephone || null]
+      'INSERT INTO users (nom, email, password, role, telephone, demo) VALUES (?, ?, ?, ?, ?, ?)',
+      [nom.trim(), cleanEmail, hashedPassword, 'technicien', telephone || null, isDemo(req)]
     );
 
     res.status(201).json({
@@ -146,7 +174,7 @@ apiRouter.post('/admin/techniciens', authenticateJWT, requireAdmin, async (req, 
  */
 apiRouter.get('/admin/techniciens', authenticateJWT, requireAdmin, async (req, res) => {
   try {
-    const [rows] = await pool.query("SELECT id, nom, email, role, telephone, created_at FROM users WHERE role = 'technicien' ORDER BY nom ASC");
+    const [rows] = await pool.query("SELECT id, nom, email, role, telephone, created_at FROM users WHERE role = 'technicien' AND demo = ? ORDER BY nom ASC", [isDemo(req)]);
     res.json(rows);
   } catch (err) {
     res.status(500).json({ error: 'Erreur lors de la récupération des techniciens.' });
@@ -160,13 +188,18 @@ apiRouter.put('/admin/techniciens/:id', authenticateJWT, requireAdmin, async (re
   const { id } = req.params;
   const { nom, password, telephone } = req.body;
 
+  // En démo, les comptes fournis gardent leur mot de passe pour les visiteurs suivants
+  if (isDemo(req) && password) {
+    return res.status(403).json({ error: 'Changement de mot de passe désactivé sur le compte démo.' });
+  }
+
   try {
     if (password && password.trim()) {
       if (password.length < 6) return res.status(400).json({ error: 'Le mot de passe doit contenir au moins 6 caractères.' });
       const hashed = await bcrypt.hash(password, 10);
-      await pool.query("UPDATE users SET nom = COALESCE(?, nom), password = ?, telephone = COALESCE(?, telephone), updated_at = now() WHERE id = ? AND role = 'technicien'", [nom || null, hashed, telephone ?? null, id]);
+      await pool.query("UPDATE users SET nom = COALESCE(?, nom), password = ?, telephone = COALESCE(?, telephone), updated_at = now() WHERE id = ? AND role = 'technicien' AND demo = ?", [nom || null, hashed, telephone ?? null, id, isDemo(req)]);
     } else {
-      await pool.query("UPDATE users SET nom = COALESCE(?, nom), telephone = COALESCE(?, telephone), updated_at = now() WHERE id = ? AND role = 'technicien'", [nom || null, telephone ?? null, id]);
+      await pool.query("UPDATE users SET nom = COALESCE(?, nom), telephone = COALESCE(?, telephone), updated_at = now() WHERE id = ? AND role = 'technicien' AND demo = ?", [nom || null, telephone ?? null, id, isDemo(req)]);
     }
     res.json({ message: 'Compte technicien mis à jour.' });
   } catch (err) {
@@ -180,7 +213,7 @@ apiRouter.put('/admin/techniciens/:id', authenticateJWT, requireAdmin, async (re
 apiRouter.delete('/admin/techniciens/:id', authenticateJWT, requireAdmin, async (req, res) => {
   try {
     // On ne supprime que des techniciens : jamais un compte administrateur
-    await pool.query("DELETE FROM users WHERE id = ? AND role = 'technicien'", [req.params.id]);
+    await pool.query("DELETE FROM users WHERE id = ? AND role = 'technicien' AND demo = ? AND NOT (demo AND email LIKE '%@demo.ma')", [req.params.id, isDemo(req)]);
     res.json({ message: 'Compte technicien supprimé.' });
   } catch (err) {
     res.status(500).json({ error: 'Erreur suppression.' });
@@ -205,11 +238,12 @@ apiRouter.get('/admin/missions', authenticateJWT, requireAdmin, async (req, res)
       INNER JOIN users u ON m.tech_id = u.id
       INNER JOIN hospitals h ON m.hospital_id = h.id
       LEFT JOIN vehicules_trajets vt ON m.id = vt.mission_id
+      WHERE u.demo = ?
     `;
 
-    const params = [];
+    const params = [isDemo(req)];
     if (statut && statut !== 'ALL') {
-      sql += ' WHERE m.statut = ?';
+      sql += ' AND m.statut = ?';
       params.push(statut);
     }
     sql += ' ORDER BY m.date DESC';
@@ -228,6 +262,8 @@ apiRouter.post('/admin/missions', authenticateJWT, requireAdmin, async (req, res
   const { tech_id, hospital_nom, hospital_adresse, localisation_gps, contact_phone, date, description } = req.body;
 
   try {
+    const [tech] = await pool.query("SELECT id FROM users WHERE id = ? AND role = 'technicien' AND demo = ?", [tech_id, isDemo(req)]);
+    if (tech.length === 0) return res.status(404).json({ error: 'Technicien introuvable.' });
     const [hospResult] = await pool.query(
       'INSERT INTO hospitals (nom, adresse, localisation_gps, contact_phone) VALUES (?, ?, ?, ?)',
       [hospital_nom, hospital_adresse, localisation_gps, contact_phone]
@@ -400,8 +436,9 @@ apiRouter.get('/admin/frais', authenticateJWT, requireAdmin, async (req, res) =>
       INNER JOIN users u ON f.tech_id = u.id
       LEFT JOIN missions m ON f.mission_id = m.id
       LEFT JOIN hospitals h ON m.hospital_id = h.id
+      WHERE u.demo = ?
       ORDER BY f.created_at DESC
-    `);
+    `, [isDemo(req)]);
     res.json(rows);
   } catch (err) {
     console.error('Erreur frais admin:', err);
@@ -425,7 +462,7 @@ apiRouter.put('/admin/planning', authenticateJWT, requireAdmin, async (req, res)
 
   const client = await pool.raw.connect();
   try {
-    const { rows: tech } = await client.query("SELECT id FROM users WHERE id = $1 AND role = 'technicien'", [tech_id]);
+    const { rows: tech } = await client.query("SELECT id FROM users WHERE id = $1 AND role = 'technicien' AND demo = $2", [tech_id, isDemo(req)]);
     if (tech.length === 0) return res.status(404).json({ error: 'Technicien introuvable.' });
 
     await client.query('BEGIN');

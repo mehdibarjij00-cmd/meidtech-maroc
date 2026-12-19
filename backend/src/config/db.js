@@ -117,6 +117,7 @@ const SCHEMA = `
     created_at TIMESTAMPTZ DEFAULT now()
   );
   ALTER TABLE missions ADD COLUMN IF NOT EXISTS publie BOOLEAN NOT NULL DEFAULT true;
+  ALTER TABLE users ADD COLUMN IF NOT EXISTS demo BOOLEAN NOT NULL DEFAULT false;
   CREATE INDEX IF NOT EXISTS missions_tech_date ON missions (tech_id, date);
 `;
 
@@ -125,7 +126,7 @@ const SCHEMA = `
  * à partir des variables ADMIN_EMAIL et ADMIN_PASSWORD définies dans Render.
  */
 const createFirstAdmin = async () => {
-  const { rows } = await pgPool.query("SELECT count(*)::int AS n FROM users WHERE role = 'admin'");
+  const { rows } = await pgPool.query("SELECT count(*)::int AS n FROM users WHERE role = 'admin' AND NOT demo");
   if (rows[0].n > 0) return;
   const email = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
   const password = process.env.ADMIN_PASSWORD || '';
@@ -141,10 +142,86 @@ const createFirstAdmin = async () => {
   console.log(`[DB] Compte administrateur créé : ${email}`);
 };
 
+// ─── Démo publique (portfolio) ────────────────────────────────────────────
+export const DEMO_PASSWORD = 'demo1234';
+const DEMO_ACCOUNTS = [
+  { nom: 'Admin Démo', email: 'admin@demo.ma', role: 'admin', telephone: null },
+  { nom: 'Yassine Démo', email: 'technicien@demo.ma', role: 'technicien', telephone: '+212 600 000 001' },
+  { nom: 'Salma Démo', email: 'salma@demo.ma', role: 'technicien', telephone: '+212 600 000 002' },
+];
+
+const localISO = (d) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+/**
+ * Remet la démo à neuf à chaque démarrage : comptes, missions de la semaine en cours,
+ * relevés et frais fictifs. Les données de démo sont invisibles pour les vrais comptes.
+ */
+const resetDemo = async () => {
+  const bcrypt = (await import('bcryptjs')).default;
+  const client = await pgPool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(
+      'DELETE FROM hospitals WHERE id IN (SELECT m.hospital_id FROM missions m JOIN users u ON u.id = m.tech_id WHERE u.demo)'
+    );
+    await client.query('DELETE FROM users WHERE demo');
+
+    const hash = await bcrypt.hash(DEMO_PASSWORD, 10);
+    const ids = {};
+    for (const a of DEMO_ACCOUNTS) {
+      const { rows } = await client.query(
+        'INSERT INTO users (nom, email, password, role, telephone, demo) VALUES ($1, $2, $3, $4, $5, true) RETURNING id',
+        [a.nom, a.email, hash, a.role, a.telephone]
+      );
+      ids[a.email] = rows[0].id;
+    }
+
+    // Lundi de la semaine en cours
+    const monday = new Date();
+    monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
+    const day = (n) => { const d = new Date(monday); d.setDate(d.getDate() + n); return localISO(d); };
+
+    const yassine = ids['technicien@demo.ma'];
+    const salma = ids['salma@demo.ma'];
+    const missions = [
+      { tech: yassine, d: 0, h: ['CHU Ibn Sina', 'Rue Souissi, Rabat', 'https://maps.google.com/?q=33.9842,-6.8486', '+212 537 67 64 64'], desc: 'Maintenance préventive du scanner de radiologie.', statut: 'realisee', km: [42150, 42235] },
+      { tech: yassine, d: 1, h: ['Hôpital Cheikh Khalifa Ben Zayed', 'Boulevard Mohammed Taïeb Naciri, Casablanca', 'https://maps.google.com/?q=33.5658,-7.6698', '+212 529 00 44 44'], desc: 'Mise à jour des postes de consultation en cardiologie.', statut: 'echouee', motif: 'Local technique fermé, badge d’accès non activé.', km: [42235, 42330] },
+      { tech: yassine, d: 3, h: ['CHU Hassan II', 'Route Sidi Harazem, Fès', 'https://maps.google.com/?q=34.0205,-4.9602', '+212 535 61 90 00'], desc: 'Installation d’un serveur d’imagerie médicale (PACS).', statut: 'non_realisee' },
+      { tech: yassine, d: 4, h: ['CHU Mohammed VI', 'Boulevard Allal El Fassi, Marrakech', 'https://maps.google.com/?q=31.6578,-8.0210', '+212 524 30 07 00'], desc: 'Contrôle du réseau du bloc opératoire.', statut: 'non_realisee' },
+      { tech: salma, d: 0, h: ['CHU Ibn Rochd', 'Rue Dr Veyre, Casablanca', 'https://maps.google.com/?q=33.5786,-7.6256', '+212 522 48 10 10'], desc: 'Remplacement d’un onduleur en salle informatique.', statut: 'realisee', km: [18800, 18842] },
+      { tech: salma, d: 2, h: ['Hôpital Cheikh Zaïd', 'Avenue Allal El Fassi, Rabat', 'https://maps.google.com/?q=33.9880,-6.8620', '+212 537 68 68 68'], desc: 'Configuration des moniteurs patients en réanimation.', statut: 'non_realisee' },
+    ];
+    for (const m of missions) {
+      const { rows: h } = await client.query(
+        'INSERT INTO hospitals (nom, adresse, localisation_gps, contact_phone) VALUES ($1, $2, $3, $4) RETURNING id', m.h
+      );
+      const { rows: mi } = await client.query(
+        'INSERT INTO missions (tech_id, hospital_id, date, description, statut, motif_echec, publie) VALUES ($1, $2, $3, $4, $5, $6, true) RETURNING id',
+        [m.tech, h[0].id, day(m.d), m.desc, m.statut, m.motif || null]
+      );
+      if (m.km) {
+        await client.query('INSERT INTO vehicules_trajets (tech_id, mission_id, km_avant, km_apres) VALUES ($1, $2, $3, $4)', [m.tech, mi[0].id, ...m.km]);
+      }
+      if (m.statut !== 'non_realisee') {
+        await client.query("INSERT INTO frais (tech_id, mission_id, montant, type) VALUES ($1, $2, 120, 'repas'), ($1, $2, 85, 'peage')", [m.tech, mi[0].id]);
+      }
+    }
+    await client.query('COMMIT');
+    console.log('[Démo] Comptes et données de démonstration remis à neuf.');
+  } catch (err) {
+    await client.query('ROLLBACK');
+    console.error('[Démo] Échec de la remise à neuf :', err.message);
+  } finally {
+    client.release();
+  }
+};
+
 /** Crée les tables manquantes et, si la base est vide, le premier administrateur. */
 export const initDatabase = async () => {
   await pgPool.query(SCHEMA);
   await createFirstAdmin();
+  await resetDemo();
   const { rows } = await pgPool.query('SELECT count(*)::int AS n FROM users');
   console.log(`[DB] PostgreSQL prêt (${rows[0].n} compte(s)).`);
 };

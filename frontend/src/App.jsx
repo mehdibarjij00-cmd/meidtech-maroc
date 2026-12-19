@@ -9,6 +9,7 @@ import AdminTechnicians from './components/admin/AdminTechnicians.jsx';
 import TechnicianPlanning from './components/technician/TechnicianPlanning.jsx';
 import TechnicianExpenses from './components/technician/TechnicianExpenses.jsx';
 import InstallPwaBanner from './components/common/InstallPwaBanner.jsx';
+import ChangePasswordModal from './components/common/ChangePasswordModal.jsx';
 import { 
   Calendar, 
   Receipt, 
@@ -17,7 +18,8 @@ import {
   UserCheck, 
   LayoutDashboard, 
   Users, 
-  Clock 
+  Clock,
+  KeyRound
 } from 'lucide-react';
 
 export default function App() {
@@ -42,6 +44,7 @@ export default function App() {
   const [missions, setMissions] = useState([]);
   const [loadError, setLoadError] = useState('');
   const [serverState, setServerState] = useState('ok'); // 'ok' | 'waking' | 'down'
+  const [showPassword, setShowPassword] = useState(false);
 
   const refreshAdminData = useCallback(async () => {
     try {
@@ -145,11 +148,18 @@ export default function App() {
     <div className="min-h-screen w-full overflow-x-hidden flex flex-col font-sans bg-slate-100 text-slate-900">
       
       {serverBanner}
+      {currentUser.demo && (
+        <div className="px-3 py-1.5 text-center text-[11px] font-bold bg-indigo-100 text-indigo-800">
+          Mode démo : données fictives, remises à zéro régulièrement.
+        </div>
+      )}
       {loadError && isAdmin && (
         <div className="px-3 py-2 text-center text-xs font-bold bg-rose-100 text-rose-800">
           {loadError} <button onClick={refreshAdminData} className="underline ml-1">Réessayer</button>
         </div>
       )}
+
+      {showPassword && <ChangePasswordModal onClose={() => setShowPassword(false)} />}
 
       {/* Bannière d'Installation Mobile PWA en 1 Clic */}
       <InstallPwaBanner />
@@ -180,6 +190,19 @@ export default function App() {
             </div>
           </div>
 
+          <div className="flex items-center gap-1.5">
+          {/* Changer son mot de passe (désactivé en démo) */}
+          {!currentUser.demo && (
+            <button
+              onClick={() => setShowPassword(true)}
+              title="Changer mon mot de passe"
+              className="p-1.5 sm:p-2 bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 rounded-xl transition flex items-center gap-1.5 text-xs font-bold shrink-0"
+            >
+              <KeyRound className="w-4 h-4 text-blue-300" />
+              <span className="hidden sm:inline">Mot de passe</span>
+            </button>
+          )}
+
           {/* Bouton de Déconnexion Sécurisé */}
           <button
             onClick={handleLogout}
@@ -189,6 +212,7 @@ export default function App() {
             <LogOut className="w-4 h-4 text-rose-400" />
             <span className="hidden sm:inline">Quitter</span>
           </button>
+          </div>
         </div>
 
         {/* Ligne 2 : Menu de Navigation Adapté au Rôle */}

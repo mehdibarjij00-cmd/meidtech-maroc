@@ -8,19 +8,31 @@ export default function Login({ onLoginSuccess }) {
   const [error, setError]       = useState('');
   const [isLoading, setIsLoading] = useState(false);
 
-  const handleSubmit = async (e) => {
-    e.preventDefault();
+  const login = async (loginEmail, loginPassword) => {
     setError('');
     setIsLoading(true);
 
     try {
-      const data = await apiCall('/auth/login', 'POST', { email: email.trim(), password });
+      const data = await apiCall('/auth/login', 'POST', { email: loginEmail.trim(), password: loginPassword });
       setIsLoading(false);
       onLoginSuccess(data.user, data.token);
     } catch (err) {
       setIsLoading(false);
       setError(err.message || 'Email ou mot de passe incorrect.');
     }
+  };
+
+  const handleSubmit = (e) => {
+    e.preventDefault();
+    login(email, password);
+  };
+
+  // Comptes de démonstration publics (données fictives, séparées des vraies données)
+  const DEMO_PASSWORD = 'demo1234';
+  const loginDemo = (demoEmail) => {
+    setEmail(demoEmail);
+    setPassword(DEMO_PASSWORD);
+    login(demoEmail, DEMO_PASSWORD);
   };
 
   return (
@@ -103,6 +115,21 @@ export default function Login({ onLoginSuccess }) {
             )}
           </button>
         </form>
+
+        {/* Accès démo pour les visiteurs */}
+        <div className="space-y-2">
+          <p className="text-center text-[11px] font-bold text-slate-500">Découvrir l'application avec un compte démo</p>
+          <div className="grid grid-cols-2 gap-2">
+            <button type="button" disabled={isLoading} onClick={() => loginDemo('admin@demo.ma')}
+              className="py-2.5 border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold rounded-xl text-xs transition disabled:opacity-60">
+              Démo administrateur
+            </button>
+            <button type="button" disabled={isLoading} onClick={() => loginDemo('technicien@demo.ma')}
+              className="py-2.5 border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-bold rounded-xl text-xs transition disabled:opacity-60">
+              Démo technicien
+            </button>
+          </div>
+        </div>
 
         {/* Pied de page */}
         <div className="pt-2 border-t border-slate-100 text-center">
