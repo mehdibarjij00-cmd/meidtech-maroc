@@ -120,66 +120,6 @@ const SCHEMA = `
   CREATE INDEX IF NOT EXISTS missions_tech_date ON missions (tech_id, date);
 `;
 
-const TABLES = ['users', 'hospitals', 'missions', 'frais', 'vehicules_trajets'];
-
-/**
- * Copie unique des données de l'ancienne base MySQL (Aiven) vers PostgreSQL.
- * Ne fait rien si la base PostgreSQL contient déjà des comptes,
- * ou si les variables DB_HOST… de l'ancienne base sont absentes.
- */
-const migrateFromMysql = async () => {
-  if (!process.env.DB_HOST) return;
-  const { rows } = await pgPool.query('SELECT count(*)::int AS n FROM users');
-  if (rows[0].n > 0) return;
-
-  let mysql;
-  try {
-    const mysql2 = await import('mysql2/promise');
-    mysql = await mysql2.default.createConnection({
-      host: process.env.DB_HOST,
-      user: process.env.DB_USER,
-      password: process.env.DB_PASSWORD,
-      database: process.env.DB_NAME,
-      port: Number(process.env.DB_PORT) || 3306,
-      ssl: { rejectUnauthorized: false },
-      connectTimeout: 15000,
-      dateStrings: true,
-    });
-  } catch (err) {
-    console.warn('[Migration] Ancienne base MySQL injoignable, rien à copier :', err.message);
-    return;
-  }
-
-  const client = await pgPool.connect();
-  try {
-    await client.query('BEGIN');
-    for (const table of TABLES) {
-      const [data] = await mysql.query(`SELECT * FROM \`${table}\``);
-      for (const row of data) {
-        const cols = Object.keys(row);
-        const values = cols.map((c) => row[c]);
-        await client.query(
-          `INSERT INTO ${table} (${cols.join(', ')}) VALUES (${cols.map((_, i) => `$${i + 1}`).join(', ')})`,
-          values
-        );
-      }
-      // Les prochains identifiants reprennent après les anciens
-      await client.query(
-        `SELECT setval(pg_get_serial_sequence('${table}', 'id'), COALESCE((SELECT MAX(id) FROM ${table}), 0) + 1, false)`
-      );
-      console.log(`[Migration] ${table} : ${data.length} ligne(s) copiée(s)`);
-    }
-    await client.query('COMMIT');
-    console.log('[Migration] Données MySQL copiées dans PostgreSQL.');
-  } catch (err) {
-    await client.query('ROLLBACK');
-    console.error('[Migration] Échec, aucune donnée copiée :', err.message);
-  } finally {
-    client.release();
-    await mysql.end();
-  }
-};
-
 /**
  * Base vide (aucune ancienne donnée) : crée le compte administrateur
  * à partir des variables ADMIN_EMAIL et ADMIN_PASSWORD définies dans Render.
@@ -201,10 +141,9 @@ const createFirstAdmin = async () => {
   console.log(`[DB] Compte administrateur créé : ${email}`);
 };
 
-/** Crée les tables manquantes puis récupère les anciennes données si besoin. */
+/** Crée les tables manquantes et, si la base est vide, le premier administrateur. */
 export const initDatabase = async () => {
   await pgPool.query(SCHEMA);
-  await migrateFromMysql();
   await createFirstAdmin();
   const { rows } = await pgPool.query('SELECT count(*)::int AS n FROM users');
   console.log(`[DB] PostgreSQL prêt (${rows[0].n} compte(s)).`);

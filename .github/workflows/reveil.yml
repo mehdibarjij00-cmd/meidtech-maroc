@@ -1,0 +1,17 @@
+# Garde le serveur Render éveillé pendant les heures de travail (heure du Maroc),
+# pour que les techniciens n'attendent pas son réveil le matin.
+# En dehors de ces heures il s'endort, ce qui préserve les heures gratuites de Render.
+name: Réveil du serveur
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Toutes les 10 minutes, de 7 h à 20 h (UTC+1), du lundi au samedi
+    - cron: '*/10 6-18 * * 1-6'
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Appel de /health
+        run: curl -fsS --retry 5 --retry-delay 15 --max-time 90 https://meidtech-maroc.onrender.com/health
