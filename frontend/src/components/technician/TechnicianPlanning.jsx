@@ -1,4 +1,6 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
+import { apiCall, apiUpload } from '../../config/api';
+import { mondayOf, weekDates, fromISO, formatDayName, normalizeMission, fileUrl } from '../../utils/dates';
 import { 
   Calendar as CalendarIcon, 
   MapPin, 
@@ -22,22 +24,26 @@ import {
 } from 'lucide-react';
 import DocumentPreviewModal from '../common/DocumentPreviewModal';
 
-export default function TechnicianPlanning({ currentTech, missionsInitial }) {
-  // Liste des jours pour la semaine courante (Lundi 26 Octobre au Dimanche 1er Novembre 2026)
-  const currentWeekDays = [
-    { label: 'Lun', date: '2026-10-26', dayNum: '26', name: 'Lundi 26 Octobre 2026' },
-    { label: 'Mar', date: '2026-10-27', dayNum: '27', name: 'Mardi 27 Octobre 2026' },
-    { label: 'Mer', date: '2026-10-28', dayNum: '28', name: 'Mercredi 28 Octobre 2026' },
-    { label: 'Jeu', date: '2026-10-29', dayNum: '29', name: 'Jeudi 29 Octobre 2026' },
-    { label: 'Ven', date: '2026-10-30', dayNum: '30', name: 'Vendredi 30 Octobre 2026' },
-    { label: 'Sam', date: '2026-10-31', dayNum: '31', name: 'Samedi 31 Octobre 2026' },
-    { label: 'Dim', date: '2026-11-01', dayNum: '01', name: 'Dimanche 1 Novembre 2026' }
-  ];
+export default function TechnicianPlanning({ currentTech }) {
+  // Jours de la semaine en cours (calculés à partir de la date du jour)
+  const currentWeekDays = weekDates(mondayOf()).map((date) => {
+    const d = fromISO(date);
+    const label = d.toLocaleDateString('fr-FR', { weekday: 'short' }).replace('.', '');
+    return {
+      label: label.charAt(0).toUpperCase() + label.slice(1),
+      date,
+      dayNum: String(d.getDate()).padStart(2, '0'),
+      name: formatDayName(date),
+    };
+  });
 
-  // Mode de visualisation : 'current_week' (par défaut), 'all_month' (tout le mois), ou 'other_week'
-  const [viewMode, setViewMode] = useState('current_week'); // 'current_week' ou 'all_month'
+  // Mode de visualisation : 'current_week' (par défaut) ou 'all_month' (toutes les missions publiées)
+  const [viewMode, setViewMode] = useState('current_week');
   const [selectedDay, setSelectedDay] = useState('ALL');
   const [notification, setNotification] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [savingId, setSavingId] = useState(null);
 
   // État de la modal de visualisation directe intégrée
   const [previewDoc, setPreviewDoc] = useState({
@@ -47,89 +53,23 @@ export default function TechnicianPlanning({ currentTech, missionsInitial }) {
     url: ''
   });
 
-  // Base des missions pour le technicien connecté (uniquement celles publiées par l'admin)
-  const [missions, setMissions] = useState(() => {
-    if (missionsInitial && missionsInitial.length > 0) {
-      return missionsInitial;
+  // Missions publiées par l'admin pour ce technicien (depuis le serveur)
+  const [missions, setMissions] = useState([]);
+
+  const loadMissions = async () => {
+    setLoading(true);
+    try {
+      const data = await apiCall('/technicien/planning-semaine');
+      setMissions(data.map((m) => ({ ...normalizeMission(m), document_file: null, isOpen: false })));
+      setLoadError('');
+    } catch (err) {
+      setLoadError(err.message);
+    } finally {
+      setLoading(false);
     }
-    return [
-      // Semaine Actuelle (26 Octobre - 1er Novembre)
-      {
-        id: 1,
-        date: '2026-10-26',
-        jour_nom: 'Lundi 26 Octobre 2026',
-        week: 'Semaine Actuelle (26 Oct - 01 Nov)',
-        hospital_nom: 'CHU Ibn Sina - Rabat',
-        hospital_adresse: 'Rue Souissi, Rabat',
-        localisation_gps: 'https://maps.google.com/?q=33.9842,-6.8486',
-        contact_phone: '+212 537 67 64 64 (Resp. Biomédical)',
-        description: 'Remplacement switch baie radiologie et test redondance onduleurs.',
-        statut: 'realisee',
-        motif_echec: '',
-        document_intervention: 'pv_recette_chru_rabat.pdf',
-        document_file: null,
-        km_avant: '142350',
-        km_apres: '142435',
-        isOpen: false
-      },
-      {
-        id: 2,
-        date: '2026-10-27',
-        jour_nom: 'Mardi 27 Octobre 2026',
-        week: 'Semaine Actuelle (26 Oct - 01 Nov)',
-        hospital_nom: 'Hôpital Cheikh Khalifa - Casablanca',
-        hospital_adresse: 'Boulevard Mohammed Taïeb Naciri, Hay Hassani, Casablanca',
-        localisation_gps: 'https://maps.google.com/?q=33.5658,-7.6698',
-        contact_phone: '+212 529 00 44 44 (Ingénieur Biomédical)',
-        description: 'Mise à niveau firmware des stations de consultation cardiologie.',
-        statut: 'echouee',
-        motif_echec: 'Accès au local technique verrouillé par la sécurité de garde, badge non programmé.',
-        document_intervention: null,
-        document_file: null,
-        km_avant: '142435',
-        km_apres: '142580',
-        isOpen: true
-      },
-      // Semaine Suivante validée par l'admin (02 Novembre - 08 Novembre)
-      {
-        id: 4,
-        date: '2026-11-03',
-        jour_nom: 'Mardi 3 Novembre 2026',
-        week: 'Semaine Suivante (02 Nov - 08 Nov)',
-        hospital_nom: 'CHU Hassan II - Fès',
-        hospital_adresse: 'Route Sidi Harazem, Fès',
-        localisation_gps: 'https://maps.google.com/?q=34.0205,-4.9602',
-        contact_phone: '+212 535 61 90 00 (Direction Technique)',
-        description: 'Installation et raccordement serveur PACS imagerie médicale bloc opératoire.',
-        statut: 'non_realisee',
-        motif_echec: '',
-        document_intervention: null,
-        document_file: null,
-        km_avant: '',
-        km_apres: '',
-        isOpen: false
-      },
-      // Fin du mois validée par l'admin (09 Novembre - 15 Novembre)
-      {
-        id: 5,
-        date: '2026-11-10',
-        jour_nom: 'Mardi 10 Novembre 2026',
-        week: 'Semaine 3 (09 Nov - 15 Nov)',
-        hospital_nom: 'CHU Mohammed VI de Marrakech',
-        hospital_adresse: 'Boulevard Allal El Fassi, Marrakech',
-        localisation_gps: 'https://maps.google.com/?q=31.6578,-8.0210',
-        contact_phone: '+212 524 30 07 00 (Équipe Biomédicale)',
-        description: 'Audit et maintenance des passerelles DICOM bloc opératoire.',
-        statut: 'non_realisee',
-        motif_echec: '',
-        document_intervention: null,
-        document_file: null,
-        km_avant: '',
-        km_apres: '',
-        isOpen: false
-      }
-    ];
-  });
+  };
+
+  useEffect(() => { loadMissions(); }, []);
 
   // Détection des missions en dehors de la semaine actuelle
   const currentWeekDateStrs = currentWeekDays.map(d => d.date);
@@ -164,7 +104,7 @@ export default function TechnicianPlanning({ currentTech, missionsInitial }) {
     } : m));
   };
 
-  const handleSaveReport = (e, mission) => {
+  const handleSaveReport = async (e, mission) => {
     e.preventDefault();
 
     if (!mission.km_avant || mission.km_avant === '') {
@@ -177,8 +117,34 @@ export default function TechnicianPlanning({ currentTech, missionsInitial }) {
       return;
     }
 
-    setNotification(`✓ Rapport enregistré pour ${mission.hospital_nom}.`);
-    setTimeout(() => setNotification(null), 4000);
+    if (mission.km_apres !== '' && Number(mission.km_apres) < Number(mission.km_avant)) {
+      alert('Erreur : Le kilométrage au retour doit être supérieur au kilométrage de départ.');
+      return;
+    }
+
+    const form = new FormData();
+    form.append('statut', mission.statut);
+    form.append('motif_echec', mission.motif_echec || '');
+    form.append('km_avant', mission.km_avant);
+    form.append('km_apres', mission.km_apres || '');
+    if (mission.document_file) form.append('document', mission.document_file);
+
+    setSavingId(mission.id);
+    try {
+      const res = await apiUpload(`/technicien/missions/${mission.id}/rapport`, form);
+      setMissions((list) => list.map((m) => m.id === mission.id ? {
+        ...m,
+        document_file: null,
+        document_intervention: res.document_url,
+        document_url: fileUrl(res.document_url),
+      } : m));
+      setNotification(`✓ Rapport enregistré pour ${mission.hospital_nom}.`);
+    } catch (err) {
+      setNotification(`⚠ ${err.message}`);
+    } finally {
+      setSavingId(null);
+      setTimeout(() => setNotification(null), 5000);
+    }
   };
 
   return (
@@ -304,7 +270,16 @@ export default function TechnicianPlanning({ currentTech, missionsInitial }) {
 
         {/* Liste des Cartes d'Intervention */}
         <div className="space-y-4">
-          {displayedMissions.length === 0 ? (
+          {loading ? (
+            <div className="bg-white p-8 rounded-3xl border border-slate-200 text-center text-sm font-bold text-slate-500">
+              Chargement de votre planning…
+            </div>
+          ) : loadError ? (
+            <div className="bg-white p-8 rounded-3xl border border-rose-200 text-center space-y-3">
+              <p className="text-sm font-bold text-rose-700">{loadError}</p>
+              <button onClick={loadMissions} className="px-4 py-2 bg-blue-600 text-white rounded-xl text-xs font-bold">Réessayer</button>
+            </div>
+          ) : displayedMissions.length === 0 ? (
             <div className="bg-white p-8 rounded-3xl border border-slate-200 text-center space-y-2">
               <CalendarIcon className="w-8 h-8 text-slate-300 mx-auto" />
               <p className="text-sm font-bold text-slate-700">Aucune mission planifiée pour ce créneau</p>
@@ -503,7 +478,7 @@ export default function TechnicianPlanning({ currentTech, missionsInitial }) {
                           <div className="flex items-center gap-2 text-slate-600">
                             <UploadCloud className="w-4 h-4 text-blue-500" />
                             <span className="font-medium truncate max-w-[200px]">
-                              {mission.document_intervention || 'Sélectionner un fichier (si disponible)'}
+                              {mission.document_file?.name || (mission.document_intervention ? 'Document déjà envoyé (cliquez pour le remplacer)' : 'Sélectionner un fichier (si disponible)')}
                             </span>
                           </div>
                           <span className="text-[10px] bg-slate-100 text-slate-600 font-bold px-2 py-1 rounded-lg">
@@ -525,8 +500,8 @@ export default function TechnicianPlanning({ currentTech, missionsInitial }) {
                               onClick={() => setPreviewDoc({
                                 isOpen: true,
                                 title: `PV / Fiche : ${mission.hospital_nom}`,
-                                fileName: mission.document_intervention,
-                                url: mission.document_file ? URL.createObjectURL(mission.document_file) : '#'
+                                fileName: mission.document_file?.name || 'Document envoyé',
+                                url: mission.document_file ? URL.createObjectURL(mission.document_file) : mission.document_url
                               })}
                               className="px-3 py-1.5 bg-blue-50 text-blue-700 rounded-xl font-bold text-xs flex items-center gap-1.5 hover:bg-blue-100 border border-blue-200 transition"
                             >
@@ -540,7 +515,8 @@ export default function TechnicianPlanning({ currentTech, missionsInitial }) {
                       {/* Validation */}
                       <button
                         type="submit"
-                        className="w-full py-3.5 bg-blue-600 hover:bg-blue-700 active:scale-98 text-white font-bold rounded-2xl flex items-center justify-center gap-2 shadow-lg shadow-blue-600/30 transition"
+                        disabled={savingId === mission.id}
+                        className="disabled:opacity-60 w-full py-3.5 bg-blue-600 hover:bg-blue-700 active:scale-98 text-white font-bold rounded-2xl flex items-center justify-center gap-2 shadow-lg shadow-blue-600/30 transition"
                       >
                         <Save className="w-4 h-4" />
                         <span>Enregistrer le Rapport d'Intervention</span>

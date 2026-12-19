@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
+import { mondayOf } from '../../utils/dates';
 import { 
   Calendar, 
   Building2, 
@@ -55,52 +56,60 @@ function generateWeekDays(startDateStr) {
   return days;
 }
 
-export default function AdminPlanningWeekly({ techniciens, onSavePlanning }) {
+export default function AdminPlanningWeekly({ techniciens, missions = [], onSavePlanning }) {
   // Liste triée par ordre alphabétique (A-Z)
   const [hospitals] = useState(moroccanHospitalsList);
 
-  const [selectedTechId, setSelectedTechId] = useState(techniciens[0]?.id || 2);
-  
-  // Date de début de semaine choisie librement par l'admin (Lundi)
-  const [selectedStartDate, setSelectedStartDate] = useState('2026-10-26');
-  
-  // Planning des 7 jours
-  const [weeklySchedule, setWeeklySchedule] = useState(() => {
-    const days = generateWeekDays('2026-10-26');
-    days[0].hospitalNom = 'CHU Ibn Sina';
-    days[0].ville = 'Rabat';
-    days[0].adresse = 'Rue Souissi, Rabat';
-    days[0].localisationGps = 'https://maps.google.com/?q=33.9842,-6.8486';
-    days[0].contactPhone = '+212 537 67 64 64 (Resp. Biomédical)';
-    days[0].description = 'Remplacement switch baie radiologie et test redondance onduleurs';
+  const [selectedTechId, setSelectedTechId] = useState(techniciens[0]?.id || '');
 
-    days[1].hospitalNom = 'Hôpital Cheikh Khalifa Ben Zayed';
-    days[1].ville = 'Casablanca';
-    days[1].adresse = 'Boulevard Mohammed Taïeb Naciri, Hay Hassani, Casablanca';
-    days[1].localisationGps = 'https://maps.google.com/?q=33.5658,-7.6698';
-    days[1].contactPhone = '+212 529 00 44 44 (Ingénieur Biomédical)';
-    days[1].description = 'Mise à niveau firmware des stations de consultation cardiologie';
+  // Semaine en cours par défaut (lundi), modifiable par l'admin
+  const [selectedStartDate, setSelectedStartDate] = useState(() => mondayOf());
 
-    days[3].hospitalNom = 'CHU Hassan II';
-    days[3].ville = 'Fès';
-    days[3].adresse = 'Route Sidi Harazem, Fès';
-    days[3].localisationGps = 'https://maps.google.com/?q=34.0205,-4.9602';
-    days[3].contactPhone = '+212 535 61 90 00 (Direction Technique)';
-    days[3].description = 'Audit câblage réseau et installation baie bloc opératoire';
+  // Planning des 7 jours, prérempli avec les missions déjà enregistrées pour ce technicien
+  const buildWeek = (startDate, techId) => {
+    const days = generateWeekDays(startDate);
+    days.forEach((day) => {
+      const m = missions.find((x) => Number(x.tech_id) === Number(techId) && x.date === day.date);
+      if (m) {
+        day.hospitalNom = m.hospital_nom || '';
+        day.adresse = m.hospital_adresse || '';
+        day.localisationGps = m.localisation_gps || '';
+        day.contactPhone = m.contact_phone || '';
+        day.description = m.description || '';
+        day.isCustomHospital = !hospitals.some((h) => h.nom === m.hospital_nom);
+      }
+    });
     return days;
-  });
+  };
+  const [weeklySchedule, setWeeklySchedule] = useState(() => buildWeek(mondayOf(), techniciens[0]?.id));
 
-  // Statut : false = Brouillon en attente de décision, true = Publié
-  const [isPublished, setIsPublished] = useState(true);
+  // Statut affiché : brouillon ou publié (d'après les missions déjà enregistrées)
+  const weekMissions = missions.filter((m) => Number(m.tech_id) === Number(selectedTechId) && weeklySchedule.some((d) => d.date === m.date));
+  const [isPublished, setIsPublished] = useState(false);
   const [notification, setNotification] = useState(null);
+  const [isSaving, setIsSaving] = useState(false);
 
-  // Recalculer les 7 jours quand l'admin change la date manuellement dans le date-picker
+  // La liste des techniciens arrive du serveur après l'ouverture de la page
+  useEffect(() => {
+    if (!selectedTechId && techniciens[0]) setSelectedTechId(techniciens[0].id);
+  }, [techniciens]);
+
+  // Changement de technicien, de semaine ou nouvelles données : on recharge la semaine affichée
+  // (sauf juste après un import Excel, pour ne pas écraser le fichier importé)
+  const keepImported = useRef(false);
+  useEffect(() => {
+    if (keepImported.current) { keepImported.current = false; return; }
+    setWeeklySchedule(buildWeek(selectedStartDate, selectedTechId));
+  }, [selectedTechId, selectedStartDate, missions]);
+
+  useEffect(() => {
+    setIsPublished(weekMissions.length > 0 && weekMissions.every((m) => m.isPublished));
+  }, [missions, selectedTechId, selectedStartDate]);
+
+  // Recalculer les 7 jours quand l'admin change la date (ramenée au lundi)
   const handleStartDateChange = (newDate) => {
     if (!newDate) return;
-    setSelectedStartDate(newDate);
-    const newDays = generateWeekDays(newDate);
-    setWeeklySchedule(newDays);
-    setIsPublished(false); // Tout nouveau planning commence en attente / brouillon
+    setSelectedStartDate(mondayOf(newDate));
   };
 
   // Sélection d'un hôpital dans la liste déroulante
@@ -134,22 +143,27 @@ export default function AdminPlanningWeekly({ techniciens, onSavePlanning }) {
     setWeeklySchedule(updated);
   };
 
-  // Sauvegarde (Brouillon ou Validation officielle)
-  const handleSave = (publishState) => {
+  // Sauvegarde (Brouillon ou Validation officielle) sur le serveur
+  const handleSave = async (publishState) => {
     const tech = techniciens.find(t => t.id === Number(selectedTechId));
-    setIsPublished(publishState);
-
-    if (onSavePlanning) {
-      onSavePlanning(selectedTechId, weeklySchedule, publishState);
+    if (!tech) {
+      setNotification('⚠ Choisissez d\'abord un technicien (créez-en un dans « Utilisateurs »).');
+      setTimeout(() => setNotification(null), 5000);
+      return;
     }
-
-    if (publishState) {
-      setNotification(`✓ Planning de la semaine (${weeklySchedule[0]?.date}) VALIDÉ & PUBLIÉ pour ${tech ? tech.nom : 'le technicien'} !`);
-    } else {
-      setNotification(`✓ Planning de la semaine (${weeklySchedule[0]?.date}) enregistré en BROUILLON (en attente de votre validation).`);
+    setIsSaving(true);
+    try {
+      await onSavePlanning(selectedTechId, weeklySchedule, publishState);
+      setIsPublished(publishState);
+      setNotification(publishState
+        ? `✓ Planning de la semaine du ${weeklySchedule[0]?.date} validé et publié pour ${tech.nom}.`
+        : `✓ Planning de la semaine du ${weeklySchedule[0]?.date} enregistré en brouillon (invisible pour le technicien).`);
+    } catch (err) {
+      setNotification(`⚠ ${err.message}`);
+    } finally {
+      setIsSaving(false);
+      setTimeout(() => setNotification(null), 6000);
     }
-
-    setTimeout(() => setNotification(null), 5000);
   };
 
   // EXPORT EXCEL (.csv encodé en UTF-8 BOM pour Microsoft Excel & Google Sheets)
@@ -256,7 +270,8 @@ export default function AdminPlanningWeekly({ techniciens, onSavePlanning }) {
           if (parsedDays.length > 0) {
             // 1. Mettre à jour la date de début de semaine à partir de la première date importée
             const firstDate = parsedDays[0].date;
-            if (firstDate && firstDate.match(/^\d{4}-\d{2}-\d{2}$/)) {
+            if (firstDate && firstDate.match(/^\d{4}-\d{2}-\d{2}$/) && firstDate !== selectedStartDate) {
+              keepImported.current = true;
               setSelectedStartDate(firstDate);
             }
 
@@ -353,6 +368,7 @@ export default function AdminPlanningWeekly({ techniciens, onSavePlanning }) {
             onChange={(e) => setSelectedTechId(e.target.value)}
             className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl font-bold text-sm text-slate-800"
           >
+            {techniciens.length === 0 && <option value="">Aucun technicien : créez-en un dans « Utilisateurs »</option>}
             {techniciens.map(t => (
               <option key={t.id} value={t.id}>{t.nom} ({t.email})</option>
             ))}
@@ -590,7 +606,8 @@ export default function AdminPlanningWeekly({ techniciens, onSavePlanning }) {
             <button
               type="button"
               onClick={() => handleSave(false)}
-              className="flex-1 sm:flex-none px-4 py-3 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-2xl flex items-center justify-center gap-1.5 transition active:scale-95"
+              disabled={isSaving}
+              className="disabled:opacity-50 flex-1 sm:flex-none px-4 py-3 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-2xl flex items-center justify-center gap-1.5 transition active:scale-95"
             >
               <Clock className="w-4 h-4 text-amber-500" />
               <span>Garder en Attente (Brouillon)</span>
@@ -600,7 +617,8 @@ export default function AdminPlanningWeekly({ techniciens, onSavePlanning }) {
             <button
               type="button"
               onClick={() => handleSave(true)}
-              className="flex-1 sm:flex-none px-6 py-3 bg-blue-600 hover:bg-blue-700 text-white text-xs font-black rounded-2xl flex items-center justify-center gap-2 shadow-lg shadow-blue-600/30 transition active:scale-95"
+              disabled={isSaving}
+              className="disabled:opacity-50 flex-1 sm:flex-none px-6 py-3 bg-blue-600 hover:bg-blue-700 text-white text-xs font-black rounded-2xl flex items-center justify-center gap-2 shadow-lg shadow-blue-600/30 transition active:scale-95"
             >
               <Check className="w-4 h-4 text-emerald-300" />
               <span>Valider & Publier pour le Technicien</span>

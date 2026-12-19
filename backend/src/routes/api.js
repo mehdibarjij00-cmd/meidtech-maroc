@@ -2,10 +2,15 @@ import express from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { pool } from '../config/db.js';
-import { uploadJustificatif } from '../middlewares/upload.js';
+import crypto from 'crypto';
+import { uploadJustificatif, saveUploadedFile } from '../middlewares/upload.js';
 
 export const apiRouter = express.Router();
-const JWT_SECRET = process.env.JWT_SECRET || 'super_secret_hospital_dispatch_key_2026';
+// Clé de signature des sessions : à définir dans Render (variable JWT_SECRET)
+const JWT_SECRET = process.env.JWT_SECRET || crypto.randomBytes(32).toString('hex');
+if (!process.env.JWT_SECRET) {
+  console.warn('[Sécurité] JWT_SECRET absent : clé temporaire, les sessions seront perdues au redémarrage.');
+}
 
 // =========================================================================
 // MIDDLEWARES DE SÉCURITÉ
@@ -55,10 +60,12 @@ apiRouter.post('/auth/login', async (req, res) => {
     const user = users[0];
     let passwordMatch = false;
 
-    if (user.password.startsWith('$2a$') || user.password.startsWith('$2b$')) {
+    if (/^\$2[aby]\$/.test(user.password)) {
       passwordMatch = await bcrypt.compare(password, user.password);
-    } else {
-      passwordMatch = (password === user.password);
+    } else if (password === user.password) {
+      // Ancien mot de passe stocké en clair : on le chiffre dès cette connexion
+      passwordMatch = true;
+      await pool.query('UPDATE users SET password = ? WHERE id = ?', [await bcrypt.hash(password, 10), user.id]);
     }
 
     if (!passwordMatch) {
@@ -101,6 +108,9 @@ apiRouter.post('/admin/techniciens', authenticateJWT, requireAdmin, async (req, 
   if (!nom || !email || !password) {
     return res.status(400).json({ error: 'Nom, email et mot de passe sont obligatoires pour créer un compte.' });
   }
+  if (String(password).length < 6) {
+    return res.status(400).json({ error: 'Le mot de passe doit contenir au moins 6 caractères.' });
+  }
 
   try {
     const cleanEmail = email.trim().toLowerCase();
@@ -136,7 +146,7 @@ apiRouter.post('/admin/techniciens', authenticateJWT, requireAdmin, async (req, 
  */
 apiRouter.get('/admin/techniciens', authenticateJWT, requireAdmin, async (req, res) => {
   try {
-    const [rows] = await pool.query('SELECT id, nom, email, role, telephone, created_at FROM users WHERE role = "technicien" ORDER BY nom ASC');
+    const [rows] = await pool.query("SELECT id, nom, email, role, telephone, created_at FROM users WHERE role = 'technicien' ORDER BY nom ASC");
     res.json(rows);
   } catch (err) {
     res.status(500).json({ error: 'Erreur lors de la récupération des techniciens.' });
@@ -152,10 +162,11 @@ apiRouter.put('/admin/techniciens/:id', authenticateJWT, requireAdmin, async (re
 
   try {
     if (password && password.trim()) {
+      if (password.length < 6) return res.status(400).json({ error: 'Le mot de passe doit contenir au moins 6 caractères.' });
       const hashed = await bcrypt.hash(password, 10);
-      await pool.query('UPDATE users SET nom = ?, password = ?, telephone = ? WHERE id = ?', [nom, hashed, telephone, id]);
+      await pool.query("UPDATE users SET nom = COALESCE(?, nom), password = ?, telephone = COALESCE(?, telephone), updated_at = now() WHERE id = ? AND role = 'technicien'", [nom || null, hashed, telephone ?? null, id]);
     } else {
-      await pool.query('UPDATE users SET nom = ?, telephone = ? WHERE id = ?', [nom, telephone, id]);
+      await pool.query("UPDATE users SET nom = COALESCE(?, nom), telephone = COALESCE(?, telephone), updated_at = now() WHERE id = ? AND role = 'technicien'", [nom || null, telephone ?? null, id]);
     }
     res.json({ message: 'Compte technicien mis à jour.' });
   } catch (err) {
@@ -168,7 +179,8 @@ apiRouter.put('/admin/techniciens/:id', authenticateJWT, requireAdmin, async (re
  */
 apiRouter.delete('/admin/techniciens/:id', authenticateJWT, requireAdmin, async (req, res) => {
   try {
-    await pool.query('DELETE FROM users WHERE id = ?', [req.params.id]);
+    // On ne supprime que des techniciens : jamais un compte administrateur
+    await pool.query("DELETE FROM users WHERE id = ? AND role = 'technicien'", [req.params.id]);
     res.json({ message: 'Compte technicien supprimé.' });
   } catch (err) {
     res.status(500).json({ error: 'Erreur suppression.' });
@@ -184,7 +196,7 @@ apiRouter.get('/admin/missions', authenticateJWT, requireAdmin, async (req, res)
   try {
     let sql = `
       SELECT 
-        m.id, m.date, m.description, m.statut, m.motif_echec, m.document_intervention, m.created_at,
+        m.id, m.date, m.description, m.statut, m.motif_echec, m.document_intervention, m.publie, m.created_at,
         u.id as tech_id, u.nom as tech_nom, u.email as tech_email,
         h.id as hospital_id, h.nom as hospital_nom, h.adresse as hospital_adresse, 
         h.localisation_gps, h.contact_phone,
@@ -253,7 +265,7 @@ apiRouter.get('/technicien/planning-semaine', authenticateJWT, async (req, res) 
       FROM missions m
       INNER JOIN hospitals h ON m.hospital_id = h.id
       LEFT JOIN vehicules_trajets vt ON m.id = vt.mission_id
-      WHERE m.tech_id = ?
+      WHERE m.tech_id = ? AND m.publie = true
     `;
 
     const params = [tech_id];
@@ -290,10 +302,8 @@ apiRouter.post('/technicien/missions/:id/rapport', authenticateJWT, uploadJustif
     return res.status(400).json({ error: 'La saisie du kilométrage de départ est obligatoire.' });
   }
 
-  // Document facultatif
-  let documentUrl = null;
-  if (req.file) {
-    documentUrl = `/uploads/justificatifs/${req.file.filename}`;
+  if (!['realisee', 'echouee', 'non_realisee'].includes(statut)) {
+    return res.status(400).json({ error: 'Statut invalide.' });
   }
 
   try {
@@ -303,10 +313,12 @@ apiRouter.post('/technicien/missions/:id/rapport', authenticateJWT, uploadJustif
       return res.status(403).json({ error: 'Mission non trouvée ou non autorisée.' });
     }
 
+    // Document facultatif
+    const documentUrl = await saveUploadedFile(req.file);
     const finalDoc = documentUrl || verif[0].document_intervention;
 
     await pool.query(
-      'UPDATE missions SET statut = ?, motif_echec = ?, document_intervention = ? WHERE id = ?',
+      'UPDATE missions SET statut = ?, motif_echec = ?, document_intervention = ?, updated_at = now() WHERE id = ?',
       [statut, statut === 'realisee' ? null : motif_echec, finalDoc, id]
     );
 
@@ -354,9 +366,16 @@ apiRouter.post('/technicien/frais', authenticateJWT, uploadJustificatif.single('
     return res.status(400).json({ error: 'Montant obligatoire.' });
   }
 
-  const fichierUrl = req.file ? `/uploads/justificatifs/${req.file.filename}` : null;
+  if (!['hebergement', 'repas', 'transport', 'peage', 'autre'].includes(type)) {
+    return res.status(400).json({ error: 'Type de frais invalide.' });
+  }
 
   try {
+    if (mission_id) {
+      const [own] = await pool.query('SELECT id FROM missions WHERE id = ? AND tech_id = ?', [mission_id, tech_id]);
+      if (own.length === 0) return res.status(403).json({ error: 'Mission non autorisée.' });
+    }
+    const fichierUrl = await saveUploadedFile(req.file);
     const [result] = await pool.query(
       'INSERT INTO frais (tech_id, mission_id, montant, type, fichier_justificatif) VALUES (?, ?, ?, ?, ?)',
       [tech_id, mission_id || null, parseFloat(montant), type, fichierUrl]
@@ -364,5 +383,96 @@ apiRouter.post('/technicien/frais', authenticateJWT, uploadJustificatif.single('
     res.status(201).json({ message: 'Frais enregistré.', id: result.insertId, fichierUrl });
   } catch (err) {
     res.status(500).json({ error: 'Erreur enregistrement frais.' });
+  }
+});
+
+// =========================================================================
+// 5. ADMIN : NOTES DE FRAIS DE TOUS LES TECHNICIENS
+// =========================================================================
+
+apiRouter.get('/admin/frais', authenticateJWT, requireAdmin, async (req, res) => {
+  try {
+    const [rows] = await pool.query(`
+      SELECT f.id, f.montant, f.type, f.fichier_justificatif, f.created_at,
+             u.id as tech_id, u.nom as tech_nom,
+             m.id as mission_id, m.date as mission_date, h.nom as hospital_nom
+      FROM frais f
+      INNER JOIN users u ON f.tech_id = u.id
+      LEFT JOIN missions m ON f.mission_id = m.id
+      LEFT JOIN hospitals h ON m.hospital_id = h.id
+      ORDER BY f.created_at DESC
+    `);
+    res.json(rows);
+  } catch (err) {
+    console.error('Erreur frais admin:', err);
+    res.status(500).json({ error: 'Erreur récupération des frais.' });
+  }
+});
+
+// =========================================================================
+// 6. ADMIN : ENREGISTRER LE PLANNING D'UNE SEMAINE (brouillon ou publié)
+// =========================================================================
+
+apiRouter.put('/admin/planning', authenticateJWT, requireAdmin, async (req, res) => {
+  const { tech_id, dates, jours, publie } = req.body;
+  if (!tech_id || !Array.isArray(dates) || dates.length === 0 || !Array.isArray(jours)) {
+    return res.status(400).json({ error: 'Technicien, dates et jours sont obligatoires.' });
+  }
+  const isDate = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d);
+  if (!dates.every(isDate) || !jours.every((j) => isDate(j.date) && dates.includes(j.date))) {
+    return res.status(400).json({ error: 'Dates invalides.' });
+  }
+
+  const client = await pool.raw.connect();
+  try {
+    const { rows: tech } = await client.query("SELECT id FROM users WHERE id = $1 AND role = 'technicien'", [tech_id]);
+    if (tech.length === 0) return res.status(404).json({ error: 'Technicien introuvable.' });
+
+    await client.query('BEGIN');
+    // Les missions déjà commencées (rapport envoyé) sont conservées
+    await client.query(
+      `DELETE FROM missions WHERE tech_id = $1 AND date = ANY($2::date[])
+         AND statut = 'non_realisee' AND document_intervention IS NULL
+         AND NOT EXISTS (SELECT 1 FROM vehicules_trajets vt WHERE vt.mission_id = missions.id)`,
+      [tech_id, dates]
+    );
+    let created = 0;
+    for (const j of jours) {
+      if (!j.hospital_nom || !j.hospital_nom.trim()) continue;
+      const { rows: h } = await client.query(
+        'INSERT INTO hospitals (nom, adresse, localisation_gps, contact_phone) VALUES ($1, $2, $3, $4) RETURNING id',
+        [j.hospital_nom.trim(), (j.hospital_adresse || j.hospital_nom).trim(), j.localisation_gps || null, (j.contact_phone || 'Non renseigné').trim()]
+      );
+      await client.query(
+        'INSERT INTO missions (tech_id, hospital_id, date, description, statut, publie) VALUES ($1, $2, $3, $4, $5, $6)',
+        [tech_id, h[0].id, j.date, (j.description || 'Intervention').trim(), 'non_realisee', publie !== false]
+      );
+      created++;
+    }
+    await client.query('COMMIT');
+    res.json({ message: publie === false ? 'Planning enregistré en brouillon.' : 'Planning publié.', created });
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    console.error('Erreur planning:', err);
+    res.status(500).json({ error: "Erreur lors de l'enregistrement du planning." });
+  } finally {
+    client.release();
+  }
+});
+
+// =========================================================================
+// 7. FICHIERS (justificatifs, PV) : adresse aléatoire impossible à deviner
+// =========================================================================
+
+apiRouter.get('/fichiers/:id', async (req, res) => {
+  try {
+    const [rows] = await pool.query('SELECT nom, mime, contenu FROM fichiers WHERE id = ?', [req.params.id]);
+    if (rows.length === 0) return res.status(404).json({ error: 'Fichier introuvable.' });
+    res.setHeader('Content-Type', rows[0].mime);
+    res.setHeader('Content-Disposition', `inline; filename="${rows[0].nom}"`);
+    res.setHeader('Cache-Control', 'private, max-age=86400');
+    res.send(rows[0].contenu);
+  } catch (err) {
+    res.status(500).json({ error: 'Erreur lecture du fichier.' });
   }
 });

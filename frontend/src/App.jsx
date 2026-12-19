@@ -1,4 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
+import { apiCall, wakeServer } from './config/api';
+import { normalizeMission } from './utils/dates';
 import Login from './components/auth/Login.jsx';
 import AdminDashboard from './components/admin/AdminDashboard.jsx';
 import AdminPlanningWeekly from './components/admin/AdminPlanningWeekly.jsx';
@@ -35,99 +37,39 @@ export default function App() {
   // Pages Technicien : 'planning' ou 'expenses'
   const [techTab, setTechTab] = useState('planning');
 
-  // État partagé des techniciens
-  const [techniciens, setTechniciens] = useState(() => {
-    const savedCustom = JSON.parse(localStorage.getItem('meditech_custom_users') || '[]');
-    return [
-      { id: 2, nom: 'Lucas Dupont', email: 'lucas.dupont@meditech.fr', telephone: '+212 6 12 34 56 78', role: 'technicien' },
-      { id: 3, nom: 'Alexandre Mercier', email: 'alexandre@meditech.fr', telephone: '+212 6 98 76 54 32', role: 'technicien' },
-      ...savedCustom
-    ];
-  });
+  // Techniciens et missions : chargés depuis le serveur (partagés entre tous les appareils)
+  const [techniciens, setTechniciens] = useState([]);
+  const [missions, setMissions] = useState([]);
+  const [loadError, setLoadError] = useState('');
+  const [serverState, setServerState] = useState('ok'); // 'ok' | 'waking' | 'down'
 
-  // État partagé des missions de tout le mois
-  const [missions, setMissions] = useState([
-    {
-      id: 1,
-      jour_nom: 'Lundi 26 Octobre 2026',
-      date: '2026-10-26',
-      week: 'Semaine Actuelle (26 Oct - 01 Nov)',
-      tech_id: 2,
-      tech_nom: 'Lucas Dupont',
-      hospital_nom: 'CHU Ibn Sina - Rabat',
-      hospital_adresse: 'Rue Souissi, Rabat',
-      localisation_gps: 'https://maps.google.com/?q=33.9842,-6.8486',
-      contact_phone: '+212 537 67 64 64 (Resp. Biomédical)',
-      description: 'Remplacement switch baie radiologie et test redondance onduleurs.',
-      statut: 'realisee',
-      isPublished: true,
-      motif_echec: null,
-      document_intervention: 'pv_recette_chru_rabat.pdf',
-      document_url: '#',
-      km_avant: 142350,
-      km_apres: 142435
-    },
-    {
-      id: 2,
-      jour_nom: 'Mardi 27 Octobre 2026',
-      date: '2026-10-27',
-      week: 'Semaine Actuelle (26 Oct - 01 Nov)',
-      tech_id: 2,
-      tech_nom: 'Lucas Dupont',
-      hospital_nom: 'Hôpital Cheikh Khalifa - Casablanca',
-      hospital_adresse: 'Boulevard Mohammed Taïeb Naciri, Hay Hassani, Casablanca',
-      localisation_gps: 'https://maps.google.com/?q=33.5658,-7.6698',
-      contact_phone: '+212 529 00 44 44 (Ingénieur Biomédical)',
-      description: 'Mise à niveau firmware des stations de consultation cardiologie.',
-      statut: 'echouee',
-      isPublished: true,
-      motif_echec: 'Accès au local technique verrouillé par la sécurité de garde, badge non programmé.',
-      document_intervention: null,
-      document_url: null,
-      km_avant: 142435,
-      km_apres: 142580
-    },
-    {
-      id: 3,
-      jour_nom: 'Mardi 3 Novembre 2026',
-      date: '2026-11-03',
-      week: 'Semaine Suivante (02 Nov - 08 Nov)',
-      tech_id: 2,
-      tech_nom: 'Lucas Dupont',
-      hospital_nom: 'CHU Hassan II - Fès',
-      hospital_adresse: 'Route Sidi Harazem, Fès',
-      localisation_gps: 'https://maps.google.com/?q=34.0205,-4.9602',
-      contact_phone: '+212 535 61 90 00 (Direction Technique)',
-      description: 'Installation et raccordement serveur PACS imagerie médicale.',
-      statut: 'non_realisee',
-      isPublished: true,
-      motif_echec: null,
-      document_intervention: null,
-      document_url: null,
-      km_avant: null,
-      km_apres: null
-    },
-    {
-      id: 4,
-      jour_nom: 'Mardi 10 Novembre 2026',
-      date: '2026-11-10',
-      week: 'Semaine 3 (09 Nov - 15 Nov)',
-      tech_id: 2,
-      tech_nom: 'Lucas Dupont',
-      hospital_nom: 'CHU Mohammed VI de Marrakech',
-      hospital_adresse: 'Boulevard Allal El Fassi, Marrakech',
-      localisation_gps: 'https://maps.google.com/?q=31.6578,-8.0210',
-      contact_phone: '+212 524 30 07 00 (Équipe Biomédicale)',
-      description: 'Audit réseau local et maintenance passerelle DICOM bloc opératoire.',
-      statut: 'non_realisee',
-      isPublished: true,
-      motif_echec: null,
-      document_intervention: null,
-      document_url: null,
-      km_avant: null,
-      km_apres: null
+  const refreshAdminData = useCallback(async () => {
+    try {
+      const [techs, mis] = await Promise.all([apiCall('/admin/techniciens'), apiCall('/admin/missions')]);
+      setTechniciens(techs);
+      setMissions(mis.map(normalizeMission));
+      setLoadError('');
+    } catch (err) {
+      setLoadError(err.message);
     }
-  ]);
+  }, []);
+
+  // Réveil du serveur dès l'ouverture, et suivi de son état pour le bandeau
+  useEffect(() => {
+    const onServer = (e) => setServerState(e.detail);
+    const onExpired = () => handleLogout();
+    window.addEventListener('meditech:server', onServer);
+    window.addEventListener('meditech:session-expired', onExpired);
+    wakeServer();
+    return () => {
+      window.removeEventListener('meditech:server', onServer);
+      window.removeEventListener('meditech:session-expired', onExpired);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (currentUser?.role === 'admin') refreshAdminData();
+  }, [currentUser, refreshAdminData]);
 
   // Protection contre le retour arrière après déconnexion
   useEffect(() => {
@@ -158,45 +100,43 @@ export default function App() {
     window.history.pushState(null, '', '/');
   };
 
-  // Mise à jour du planning hebdomadaire par l'admin (avec conservation multi-semaines et gestion Brouillon / Publié)
-  const handleSaveWeeklySchedule = (techId, weeklyDays, isPublishedState = true) => {
-    const tech = techniciens.find(t => t.id === Number(techId));
-    
-    // Dates de la semaine en cours d'enregistrement
-    const savedDates = weeklyDays.map(d => d.date);
-
-    const newMissionsFromWeek = weeklyDays
-      .filter(d => d.hospitalNom && d.hospitalNom.trim())
-      .map((d, index) => ({
-        id: Date.now() + index,
-        jour_nom: d.jourNom,
-        date: d.date,
-        tech_id: Number(techId),
-        tech_nom: tech ? tech.nom : 'Technicien',
-        hospital_nom: d.hospitalNom,
-        hospital_adresse: d.adresse || d.ville,
-        localisation_gps: d.localisationGps,
-        contact_phone: d.contactPhone || 'Non renseigné',
-        description: d.description,
-        statut: 'non_realisee',
-        isPublished: isPublishedState, // true = visible par le technicien, false = brouillon admin
-        motif_echec: null,
-        document_intervention: null,
-        document_url: null,
-        km_avant: null,
-        km_apres: null
-      }));
-
-    // On retire uniquement les anciennes missions de CE technicien sur CES dates précises, et on conserve toutes les autres semaines !
-    const remainingMissions = missions.filter(m => !(m.tech_id === Number(techId) && savedDates.includes(m.date)));
-    
-    setMissions([...newMissionsFromWeek, ...remainingMissions]);
-    setAdminTab('dashboard'); // Rediriger vers la supervision des interventions
+  // Enregistrement du planning d'une semaine par l'admin (brouillon ou publié)
+  const handleSaveWeeklySchedule = async (techId, weeklyDays, isPublishedState = true) => {
+    await apiCall('/admin/planning', 'PUT', {
+      tech_id: Number(techId),
+      dates: weeklyDays.map(d => d.date),
+      publie: isPublishedState,
+      jours: weeklyDays
+        .filter(d => d.hospitalNom && d.hospitalNom.trim())
+        .map(d => ({
+          date: d.date,
+          hospital_nom: d.hospitalNom,
+          hospital_adresse: d.adresse || d.ville,
+          localisation_gps: d.localisationGps,
+          contact_phone: d.contactPhone,
+          description: d.description,
+        })),
+    });
+    await refreshAdminData();
   };
+
+  // Bandeau affiché pendant le réveil du serveur gratuit
+  const serverBanner = serverState !== 'ok' && (
+    <div className={`px-3 py-2 text-center text-xs font-bold ${serverState === 'waking' ? 'bg-amber-100 text-amber-800' : 'bg-rose-100 text-rose-800'}`}>
+      {serverState === 'waking'
+        ? 'Le serveur se réveille, cela peut prendre jusqu\'à une minute…'
+        : 'Le serveur ne répond pas. Vérifiez votre connexion puis réessayez.'}
+    </div>
+  );
 
   // 1. SI NON CONNECTÉ -> Page de Login stricte
   if (!currentUser) {
-    return <Login onLoginSuccess={handleLoginSuccess} />;
+    return (
+      <>
+        {serverBanner}
+        <Login onLoginSuccess={handleLoginSuccess} />
+      </>
+    );
   }
 
   const isAdmin = currentUser.role === 'admin';
@@ -204,6 +144,13 @@ export default function App() {
   return (
     <div className="min-h-screen w-full overflow-x-hidden flex flex-col font-sans bg-slate-100 text-slate-900">
       
+      {serverBanner}
+      {loadError && isAdmin && (
+        <div className="px-3 py-2 text-center text-xs font-bold bg-rose-100 text-rose-800">
+          {loadError} <button onClick={refreshAdminData} className="underline ml-1">Réessayer</button>
+        </div>
+      )}
+
       {/* Bannière d'Installation Mobile PWA en 1 Clic */}
       <InstallPwaBanner />
 
@@ -336,6 +283,7 @@ export default function App() {
             {adminTab === 'planning' && (
               <AdminPlanningWeekly 
                 techniciens={techniciens} 
+                missions={missions}
                 onSavePlanning={handleSaveWeeklySchedule} 
               />
             )}
@@ -347,16 +295,13 @@ export default function App() {
             {adminTab === 'technicians' && (
               <AdminTechnicians 
                 techniciens={techniciens} 
-                onUpdateTechniciens={setTechniciens} 
+                onUpdateTechniciens={() => refreshAdminData()} 
               />
             )}
           </>
         ) : (
           techTab === 'planning' ? (
-            <TechnicianPlanning 
-              currentTech={currentUser} 
-              missionsInitial={missions.filter(m => m.tech_id === currentUser.id && m.isPublished !== false)}
-            />
+            <TechnicianPlanning currentTech={currentUser} />
           ) : (
             <TechnicianExpenses currentTech={currentUser} />
           )

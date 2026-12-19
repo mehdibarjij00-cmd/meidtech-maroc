@@ -1,6 +1,6 @@
 // Service Worker MediTech Dispatch - PWA Installable
 // CACHE_NAME v3 pour forcer le rechargement
-const CACHE_NAME = 'meditech-v3';
+const CACHE_NAME = 'meditech-v4';
 
 // Assets critiques à mettre en cache pour le mode hors-ligne
 const CORE_ASSETS = [
@@ -67,8 +67,9 @@ self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   if (!event.request.url.startsWith('http')) return;
   
-  // Ignorer les requêtes vers l'API backend
-  if (event.request.url.includes(':5000')) return;
+  // Seulement les fichiers du site lui-même : jamais les appels au serveur (API),
+  // qui doivent toujours être frais et ne doivent pas rester en cache sur l'appareil
+  if (new URL(event.request.url).origin !== self.location.origin) return;
 
   event.respondWith(
     fetch(event.request)

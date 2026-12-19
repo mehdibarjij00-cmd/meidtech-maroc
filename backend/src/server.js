@@ -4,6 +4,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { apiRouter } from './routes/api.js';
+import { pool, initDatabase } from './config/db.js';
 
 dotenv.config();
 
@@ -39,10 +40,15 @@ app.use(cors({
       return callback(null, true);
     }
 
-    // Par défaut, pour éviter les blocages intempestifs sur d'autres navigateurs
-    return callback(null, true);
+    // Adresse ajoutée dans Render (variable FRONTEND_URL)
+    if (process.env.FRONTEND_URL && origin === process.env.FRONTEND_URL.replace(/\/$/, '')) {
+      return callback(null, true);
+    }
+
+    // Toute autre origine est refusée
+    return callback(null, false);
   },
-  credentials: true,
+  credentials: false, // l'authentification passe par l'en-tête Authorization, pas par des cookies
   methods: 'GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS',
   allowedHeaders: 'Content-Type, Authorization, X-Requested-With, Accept',
   preflightContinue: false,
@@ -50,9 +56,9 @@ app.use(cors({
 }));
 
 // Configuration pour éviter que les requêtes CORS "preflight" (OPTIONS) ne soient rejetées
-app.options('*', cors());
+app.options('*', cors({ origin: (o, cb) => cb(null, true) }));
 
-app.use(express.json());
+app.use(express.json({ limit: '1mb' }));
 app.use(express.urlencoded({ extended: true }));
 
 // Rendre le dossier des uploads accessible publiquement
@@ -64,7 +70,7 @@ app.get('/', (req, res) => {
   res.send(`
     <div style="font-family:sans-serif;max-width:600px;margin:40px auto;padding:25px;border-radius:16px;background:#f8fafc;border:1px solid #e2e8f0;color:#1e293b;">
       <h2 style="color:#2563eb;margin-top:0;">🏥 MediTech Dispatch API — Production</h2>
-      <p>✅ API Express active · Base MySQL connectée · Prêt pour l'APK Android et le web.</p>
+      <p>✅ API Express active · Base PostgreSQL · Prêt pour l'APK Android et le web.</p>
 
       <div style="background:#fff;padding:18px;border-radius:12px;border:1px solid #cbd5e1;margin:20px 0;">
         <p style="margin:0 0 10px 0;font-weight:bold;color:#0f172a;">👉 Interface web (React) :</p>
@@ -86,19 +92,41 @@ app.get('/', (req, res) => {
 // Montage des routes API
 app.use('/api', apiRouter);
 
-// Health check (utilisé par Railway pour vérifier que le service tourne)
-app.get('/health', (req, res) => {
-  res.json({
-    status: 'OK',
+// État du serveur et de la base (utilisé par le site pour savoir si tout est prêt)
+app.get('/health', async (req, res) => {
+  let database = 'OK';
+  try { await pool.query('SELECT 1'); } catch { database = 'indisponible'; }
+  res.status(database === 'OK' ? 200 : 503).json({
+    status: database === 'OK' ? 'OK' : 'DEGRADED',
     service: 'MediTech Dispatch API',
-    database: 'MySQL',
+    database,
     timestamp: new Date().toISOString()
   });
 });
 
+// Erreurs d'envoi de fichier (format, taille) renvoyées en JSON lisible par le site
+app.use((err, req, res, next) => {
+  if (err) {
+    const tooBig = err.code === 'LIMIT_FILE_SIZE';
+    return res.status(400).json({ error: tooBig ? 'Fichier trop volumineux (10 Mo maximum).' : err.message });
+  }
+  next();
+});
+
+// On démarre le serveur tout de suite (Render attend le port), puis on prépare la base
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`✅ [MediTech API] Serveur démarré sur port ${PORT}`);
   console.log(`   Environnement: ${process.env.NODE_ENV || 'development'}`);
 });
+
+const prepare = async (essai = 1) => {
+  try {
+    await initDatabase();
+  } catch (err) {
+    console.error(`[DB] Préparation impossible (essai ${essai}) :`, err.message);
+    if (essai < 5) setTimeout(() => prepare(essai + 1), 5000 * essai);
+  }
+};
+prepare();
 
 export default app;

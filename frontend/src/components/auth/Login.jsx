@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { User, Lock, ArrowRight, Building2, AlertCircle, WifiOff } from 'lucide-react';
-import { API_BASE_URL } from '../../config/api.js';
+import { apiCall } from '../../config/api.js';
 
 export default function Login({ onLoginSuccess }) {
   const [email, setEmail]       = useState('');
@@ -14,29 +14,12 @@ export default function Login({ onLoginSuccess }) {
     setIsLoading(true);
 
     try {
-      // ── Appel API réel (backend Railway ou local) ──────────────────────
-      const res = await fetch(`${API_BASE_URL}/api/auth/login`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: email.trim(), password })
-      });
-
-      const data = await res.json();
+      const data = await apiCall('/auth/login', 'POST', { email: email.trim(), password });
       setIsLoading(false);
-
-      if (!res.ok) {
-        setError(data.error || 'Email ou mot de passe incorrect.');
-        return;
-      }
-
       onLoginSuccess(data.user, data.token);
-
     } catch (err) {
-      // ── Backend injoignable → REFUS strict, pas de fallback insécurisé ──
       setIsLoading(false);
-      setError(
-        'Impossible de contacter le serveur. Vérifiez votre connexion internet et réessayez.'
-      );
+      setError(err.message || 'Email ou mot de passe incorrect.');
     }
   };
 
